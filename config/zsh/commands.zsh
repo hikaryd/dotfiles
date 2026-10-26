@@ -53,6 +53,7 @@ alias cat='bat --style=plain'
 alias l='nls'
 alias c='clear'
 alias lg='lazygit'
+alias jcorp='env JCODE_RUNTIME_DIR="$HOME/.jcode/runtime-corp" jcode --socket "$HOME/.jcode/runtime-corp/jcode.sock" --provider-profile corp-copilot --model corp-code-large'
 alias gaa='git add -A'
 
 alias ..='cd ..'
