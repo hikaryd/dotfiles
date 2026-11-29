@@ -130,7 +130,7 @@ brew "bat-extras"
 
 # Приложения
 cask "vorssaint" # Батарея, системный монитор и управление звуком в одном menu bar app
-cask "telegram" # Swift client
+cask "telegram-desktop"
 cask "crmne/tap/spotifast"
 brew "kcat"
 cask "1password"
