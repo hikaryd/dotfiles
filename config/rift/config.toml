@@ -21,10 +21,14 @@ stack_offset = 0.0
 default_orientation = "horizontal"
 
 [settings.layout.gaps.outer]
-top = 0
+top = 32
 left = 0
 bottom = 0
 right = 0
+
+# Built-in display: macOS already keeps windows below the notch strip the bar fills.
+[settings.layout.gaps.per_display."37D8832A-2D66-02CA-B9F7-8F30A301B230".outer]
+top = 0
 
 [settings.layout.gaps.inner]
 horizontal = 0
@@ -84,6 +88,7 @@ app_rules = [
   { app_name = "Cisco Secure Client", floating = true },
   { app_name = "v2RayTun", floating = true },
   { app_name = "Tinycast", floating = true },
+  { app_id = "com.glzr.zebar", manage = false },
   { app_name = "Пункт управления", floating = true },
   { app_name = "Control Center", floating = true },
 
@@ -185,7 +190,7 @@ comb1 = "Alt + Shift"
 # --- Флоат/фуллскрин/сервисные ---
 "Alt + Space" = "toggle_window_floating"
 "Meta + Shift + F" = "toggle_window_floating" # cmd+shift+f
-"Alt + F" = "toggle_fullscreen"
+"Alt + F" = "toggle_fullscreen_within_gaps"
 
 "Alt + Ctrl + S" = "serialize"
 "Meta + Shift + Q" = "save_and_exit" # cmd+shift+q

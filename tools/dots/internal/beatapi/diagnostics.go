@@ -73,7 +73,7 @@ func (c *cli) jevgrepConnected(cfg Config) bool {
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
-	return err == nil && len(b) <= 1<<20 && (jevgrepMatches(b, cfg, jevModel) || jevgrepMatches(b, cfg, legacyJevModel))
+	return err == nil && len(b) <= 1<<20 && jevgrepMatches(b, cfg, jevModel)
 }
 
 // Один настоящий тестовый запрос; в отличие от jg 0.8, Retry-After не ждём.

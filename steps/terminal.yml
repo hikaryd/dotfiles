@@ -1,10 +1,6 @@
 - link:
-    ~/.local/bin/agy-manager:
-      path: scripts/agy-manager
-      create: true
-      force: false
-    ~/.config/shell/agy-manager.sh:
-      path: config/shell/agy-manager.sh
+    ~/.config/shell/agy.sh:
+      path: config/shell/agy.sh
       create: true
       force: true
     ~/.local/bin/spotifast-app:

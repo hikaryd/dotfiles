@@ -83,8 +83,7 @@ func atomicWrite(path string, b []byte, mode os.FileMode) error {
 	}
 	return nil
 }
-func jsonBytes(v any) []byte                   { b, _ := json.MarshalIndent(v, "", "  "); return b }
-func emit(w io.Writer, event string, m object) { m["event"] = event; _ = json.NewEncoder(w).Encode(m) }
+func jsonBytes(v any) []byte { b, _ := json.MarshalIndent(v, "", "  "); return b }
 func readURL(ctx context.Context, client *http.Client, url string, max int64, agent string) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if e != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
@@ -180,10 +179,7 @@ func safeCommand(ctx context.Context, name string, args ...string) (string, erro
 
 const help = `Использование: dots-vpn <команда>
   generate          собрать конфиг sing-box из VPN_ENV (/etc/sing-box/vpn.env) и подписки
-  nodes             выгрузить узлы подписки для замеров (--help)
   router-setup      настроить роутер; ACTION=install|identify
-  benchmark         замер узлов sing-box (--help)
-  xhttp-benchmark   замер XHTTP через xray (--help)
   tcp-tuning        install|apply|cleanup|disable настройки TCP (нужен root)
   awg-params PATH   создать параметры AmneziaWG, если их ещё нет
   tuning-env [PATH] вывести переменные тюнинга из vpn.env`
@@ -214,12 +210,6 @@ func run(args []string, out, errout io.Writer) int {
 			return 2
 		}
 		e = routerSetup(ctx, out)
-	case "nodes":
-		return exportNodes(ctx, args[1:], out, errout)
-	case "benchmark":
-		return benchmarkMain(ctx, args[1:], out, errout)
-	case "xhttp-benchmark":
-		return xhttpMain(ctx, args[1:], out, errout)
 	case "tcp-tuning":
 		return tuningMain(ctx, args[1:], out, errout)
 	case "-h", "--help":

@@ -83,3 +83,7 @@ config/git/private.inc
 /build/
 /docs
 /tests
+
+# Karabiner writes runtime state next to its linked config.
+/config/karabiner/*
+!/config/karabiner/karabiner.json

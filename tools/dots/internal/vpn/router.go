@@ -14,6 +14,7 @@ import (
 	"net/http/cookiejar"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -380,4 +381,14 @@ func routerSetup(ctx context.Context, out io.Writer) error {
 	default:
 		return errors.New("неизвестный ACTION (install|identify)")
 	}
+}
+
+func unique(a []string) []string {
+	r := []string{}
+	for _, s := range a {
+		if !slices.Contains(r, s) {
+			r = append(r, s)
+		}
+	}
+	return r
 }

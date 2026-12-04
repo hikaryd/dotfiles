@@ -122,6 +122,8 @@ brew "jq-lsp"
 brew "openclaw/tap/peekaboo" # Локальный MCP для управления macOS в Jcode
 brew "sesh"    
 brew "acsandmann/tap/rift"
+brew "switchaudio-osx" # Список и выбор аудиовыхода для панели звука Zebar
+brew "blueutil" # Bluetooth в баре Zebar
 brew "fastfetch"    
 brew "ffmpeg"    
 
@@ -136,7 +138,7 @@ brew "kcat"
 cask "1password"
 cask "1password-cli"
 cask "ghostty"
-cask "font-monaspace"
+cask "font-ibm-plex-mono"
 cask "mos"       
 cask "karabiner-elements"
 cask "duongductrong/snapzy/snapzy"

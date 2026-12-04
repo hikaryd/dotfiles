@@ -1,13 +1,29 @@
 ---
 - link:
+    ~/.config/karabiner:
+      path: config/karabiner
+      create: true
+      force: false
     ~/.config/rift/config.toml:
       path: config/rift/config.toml
+      create: true
+      force: true
+    ~/.glzr/zebar/rift-bar:
+      path: config/zebar/rift-bar
+      create: true
+      force: true
+    ~/.glzr/zebar/settings.json:
+      path: config/zebar/settings.json
       create: true
       force: true
 
 - shell:
     - description: "Tinycast на Option+A"
       command: build/bin/dots-tools setup tinycast-hotkey
+    - description: "Zebar в Applications + автозапуск"
+      command: scripts/zebar-install.sh
+      stdout: true
+      stderr: true
     - description: "Батарея и звук в Vorssaint"
       command: scripts/vorssaint-defaults.sh
     - description: "SpellcheckMac.app в Applications + автозапуск"

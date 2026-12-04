@@ -22,7 +22,6 @@ SCRATCH_DIR="$BASEDIR/build/spellcheck"
 AGENT_LABEL="local.dots.spellcheck"
 LAUNCH_AGENTS_DIR="$(strip_trailing_slashes "${DOTS_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}")"
 AGENT_PLIST="$LAUNCH_AGENTS_DIR/${AGENT_LABEL}.plist"
-OLD_AGENT_PLIST="$LAUNCH_AGENTS_DIR/local.spellcheckmac.app.plist"
 STAMP_FILE="$APP_BUNDLE/Contents/Resources/source.sha256"
 VENV_STAMP="$SERVER_DIR/.venv/.requirements.sha256"
 LAYOUT=2
@@ -177,13 +176,6 @@ stop_exact_processes() {
 }
 
 install_launch_agent() {
-    if [[ -f "$OLD_AGENT_PLIST" && ! -L "$OLD_AGENT_PLIST" ]]; then
-        if [[ "$LAUNCH_AGENTS_DIR" == "$HOME/Library/LaunchAgents" ]]; then
-            launchctl bootout "gui/$(id -u)/local.spellcheckmac.app" 2>/dev/null || true
-        fi
-        rm -f "$OLD_AGENT_PLIST"
-    fi
-
     mkdir -p "$LAUNCH_AGENTS_DIR"
     SPELLCHECK_AGENT="$AGENT_PLIST" \
     SPELLCHECK_LABEL="$AGENT_LABEL" \

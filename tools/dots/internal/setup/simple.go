@@ -113,21 +113,6 @@ func managedLinkTargets(root string) ([]string, error) {
 	}
 	return targets, nil
 }
-func jsonKeys(args []string) error {
-	if len(args) != 1 {
-		return errors.New("Использование: json-keys filename")
-	}
-	b, e := os.ReadFile(args[0])
-	if e != nil {
-		return errors.New("cannot read JSON file")
-	}
-	keys, e := keysOfObject(b)
-	if e != nil {
-		return e
-	}
-	fmt.Println(strings.Join(keys, "\n"))
-	return nil
-}
 func tinycastHotkey() error {
 	// Codable HotKeyBinding.combo из Swift; Carbon optionKey=2048, kVK_ANSI_A=0.
 	const binding = `{"combo":{"_0":{"carbonModifiers":2048,"carbonKeyCode":0}}}`

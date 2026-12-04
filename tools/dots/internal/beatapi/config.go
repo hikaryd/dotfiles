@@ -19,7 +19,6 @@ const defaultPort = 6446
 const maxConfig = 128 << 10 // С запасом на JSON-экранирование двух ключей по 8 KiB.
 const label = "local.dots.beatapi-proxy"
 const jevModel = "jev-1.14"
-const legacyJevModel = "jev-1.14-free"
 const openRouterModel = "liquid/d1-ultra"
 
 // Config приватен, в диагностику не выводится.

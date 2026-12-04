@@ -3,10 +3,10 @@
       path: scripts/agy-install-update.sh
       create: true
       force: false
-    ~/.local/bin/agy-statusline:
-      path: scripts/agy-statusline
+    ~/.agy-powerline/statusline.config.json:
+      path: config/antigravity/agy-powerline.json
       create: true
-      force: false
+      force: true
     ~/.gemini/GEMINI.md:
       path: config/antigravity/rules/response-style.md
       create: true
@@ -19,24 +19,45 @@
       stderr: true
     - command: |
         uid="$(id -u)"
-        for label in local.dots.agy-router local.dots.antigravity-manager; do
-          launchctl bootout "gui/$uid/$label" 2>/dev/null || true
-          rm -f "$HOME/Library/LaunchAgents/$label.plist"
+        for label in local.dots.agy-router local.dots.antigravity-manager local.dots.agy-tunnel; do
+          # A plist removed while its job stays loaded would keep respawning a missing program until logout.
+          if launchctl bootout "gui/$uid/$label" 2>/dev/null || ! launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
+            rm -f "$HOME/Library/LaunchAgents/$label.plist"
+          fi
         done
         rm -f "$HOME/.config/dots/agy-install-manager-update.py"
+        for link in "$HOME/.local/bin/agy-manager" "$HOME/.config/shell/agy-manager.sh" "$HOME/.local/bin/agy-statusline"; do
+          if [ -L "$link" ]; then rm -f "$link"; fi
+        done
       description: Очистка устаревших LaunchAgent от локального Antigravity Manager
       stdout: false
       stderr: false
-    - command: scripts/agy-manager --dots-init-proxy
-      description: Первичная настройка прокси и API-ключа для agy
-      stdin: true
-      stdout: true
-      stderr: true
     - command: test "$HOME/.config/dots/agy-install-update.sh" -ef scripts/agy-install-update.sh && bash scripts/agy-install-schedule.sh
       description: Расписание обновления Antigravity CLI
       stdout: true
       stderr: true
     - command: bash scripts/agy-setup.sh
       description: Плагин Antigravity (навыки, правила, субагент и MCP)
+      stdout: true
+      stderr: true
+    - command: |
+        npx --yes agy-powerline@2.1.1 init --yes && python3 -I - <<'PY'
+        # init pins the versioned Cellar node, which brew upgrade deletes; point at the stable opt link instead.
+        import json, os, re, tempfile
+        path = os.path.expanduser('~/.gemini/antigravity-cli/settings.json')
+        with open(path) as f:
+            settings = json.load(f)
+        command = settings['statusLine']['command']
+        fixed = re.sub(r"^'([^']*)/Cellar/node/[^'/]+/bin/node'", r"'\1/opt/node/bin/node'", command)
+        if fixed != command:
+            settings['statusLine']['command'] = fixed
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+            os.fchmod(fd, os.stat(path).st_mode & 0o777)
+            with os.fdopen(fd, 'w') as f:
+                json.dump(settings, f, indent=2, ensure_ascii=False)
+                f.write('\n')
+            os.replace(tmp, path)
+        PY
+      description: Статуслайн agy (agy-powerline)
       stdout: true
       stderr: true

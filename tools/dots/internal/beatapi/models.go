@@ -11,7 +11,7 @@ var errModel = errors.New("Unsupported model for this endpoint; only listed mode
 
 func resolveModel(model string, systemone bool) (string, error) {
 	model = strings.TrimPrefix(model, "beatapi/")
-	if systemone && (model == jevModel || model == legacyJevModel) {
+	if systemone && model == jevModel {
 		return jevModel, nil
 	}
 	if !systemone && slices.Contains(chatModels, model) {

@@ -1,0 +1,355 @@
+:root {
+  --bg: #101010;
+  --line: #262626;
+  --rule: #3a3a3a;
+  --dim: #6c6c6c;
+  --fg: #a0a0a0;
+  --hi: #ececec;
+  --accent: #ffc799;
+  --ok: #99ffe4;
+  --warn: #ff8080;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--dim);
+  font: 14px/1 'IBM Plex Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  cursor: default;
+}
+
+button {
+  all: unset;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+svg {
+  flex: none;
+}
+
+#bar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  box-sizing: border-box;
+  height: 100%;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Side columns are exactly the areas macOS reports beside the notch. */
+#bar.notch {
+  grid-template-columns: var(--notch-left) 1fr var(--notch-right);
+}
+
+/* Warnings sit in the same row as the other segments, rules included. */
+#stats {
+  display: contents;
+}
+
+#left,
+#right,
+#clock,
+#ws {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+#left {
+  padding-left: 4px;
+}
+
+#right {
+  justify-content: flex-end;
+  padding-right: 10px;
+}
+
+#ws button {
+  padding: 5px 9px;
+  color: var(--fg);
+}
+
+#ws button:hover {
+  color: var(--hi);
+}
+
+#ws button.on {
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+/* Box-drawing rule between groups only, as in tmux; segments within a group just get space. */
+#mode:not(:empty)::before,
+#title:not(:empty)::before,
+.seg[data-sep]::before {
+  content: '│';
+  padding: 0 9px;
+  color: var(--rule);
+}
+
+/* 10px + the segment's 6px gap mirrors the 16px margin before the rule. */
+.seg[data-sep]::before {
+  padding: 0 10px 0 0;
+}
+
+#title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* One step below the time, which stays the brightest text on the bar. */
+b {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+#time {
+  color: var(--hi);
+  font-weight: 600;
+}
+
+#clock {
+  gap: 1ch;
+}
+
+.notch #date {
+  margin-left: auto;
+  padding-right: 14px;
+}
+
+.notch #time {
+  margin-right: auto;
+  padding-left: 14px;
+}
+
+/* Overflow must spill off the screen edge, not into the notch the clock hugs. */
+.notch #right {
+  justify-content: flex-start;
+  overflow: hidden;
+}
+
+.notch #time:has(+ #load:not([hidden])) {
+  margin-right: 0;
+}
+
+.notch #load {
+  margin-right: auto;
+  padding-left: 1ch;
+}
+
+#load {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Bars grow from the baseline, like the battery cells laid on their side. */
+.spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 12px;
+}
+
+.spark i {
+  width: 3px;
+  background: var(--rule);
+}
+
+.spark .warm {
+  background: var(--accent);
+}
+
+.spark .hot {
+  background: var(--warn);
+}
+
+#load > .warm {
+  color: var(--accent);
+}
+
+#load > .hot {
+  color: var(--warn);
+}
+
+.seg {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 16px;
+  color: var(--fg);
+}
+
+.seg svg {
+  color: var(--dim);
+}
+
+button.seg:hover svg {
+  color: var(--accent);
+}
+
+.seg.dim svg {
+  opacity: 0.45;
+}
+
+.seg.on,
+.seg.on svg {
+  color: var(--accent);
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.seg.warn,
+.seg.warn svg {
+  color: var(--warn);
+}
+
+html:has(.panel),
+body.panel {
+  background: transparent;
+}
+
+body.panel:not(.open) #panel {
+  display: none;
+}
+
+#panel {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px 12px 10px;
+  border: 1px solid var(--rule);
+  background: var(--bg);
+  line-height: 1.75;
+}
+
+#panel legend {
+  padding: 0 6px;
+  color: var(--accent);
+}
+
+.lead {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+/* Dot leaders join a label to its value. */
+.lead::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  align-self: flex-end;
+  margin: 0 6px 6px;
+  border-bottom: 1px dotted var(--rule);
+}
+
+.lead > :last-child {
+  order: 2;
+  color: var(--hi);
+}
+
+.lead > .ok {
+  color: var(--ok);
+}
+
+.lead > .warn {
+  color: var(--warn);
+}
+
+button.lead:hover > :first-child {
+  color: var(--accent);
+}
+
+kbd {
+  margin-right: 6px;
+  padding: 0 4px;
+  background: var(--dim);
+  color: var(--bg);
+  font: inherit;
+}
+
+.cells {
+  display: flex;
+  gap: 2px;
+  margin: 6px 0 8px;
+}
+
+.cells i {
+  flex: 1;
+  height: 11px;
+  background: var(--ok);
+}
+
+.cells i.off {
+  background: var(--line);
+}
+
+/* Same block look as the battery cells instead of the native macOS control. */
+.vol {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: pre;
+}
+
+input[type='range'] {
+  appearance: none;
+  width: 130px;
+  height: 11px;
+  margin: 0;
+  background: linear-gradient(to right, var(--accent) var(--v), var(--line) var(--v));
+}
+
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 3px;
+  height: 17px;
+  background: var(--hi);
+}
+
+.sec {
+  color: var(--dim);
+}
+
+.sec:not(:first-child) {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+#date:hover,
+#time:hover {
+  color: var(--accent);
+}
+
+.cal {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  margin: 4px 0;
+  text-align: center;
+  color: var(--hi);
+}
+
+.cal i,
+.cal .off {
+  color: var(--dim);
+  font-style: normal;
+}
+
+.cal .on {
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}

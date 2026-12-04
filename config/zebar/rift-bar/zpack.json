@@ -1,0 +1,156 @@
+{
+  "$schema": "https://github.com/glzr-io/zebar/raw/v3.3.1/resources/zpack-schema.json",
+  "name": "rift-bar",
+  "version": "0.3.0",
+  "description": "Top bar for Rift workspaces with a gap for the MacBook notch.",
+  "widgets": [
+    {
+      "name": "bar",
+      "htmlPath": "./index.html",
+      "zOrder": "normal",
+      "shownInTaskbar": false,
+      "focused": false,
+      "resizable": false,
+      "transparent": false,
+      "includeFiles": [
+        "*.html",
+        "*.css",
+        "*.js"
+      ],
+      "caching": {
+        "defaultDuration": 604800,
+        "rules": []
+      },
+      "privileges": {
+        "shellCommands": [
+          {
+            "program": "/opt/homebrew/bin/rift-cli",
+            "argsRegex": "^(query workspaces|query displays|subscribe mach \\*|execute workspace switch [0-9]{1,2})$"
+          },
+          {
+            "program": "/usr/bin/osascript",
+            "argsRegex": "^(-l JavaScript -e ObjC\\.import\\('AppKit'\\);const s=\\$\\.NSScreen\\.screens,o=\\[\\];for\\(let i=0;i<s\\.count;i\\+\\+\\)\\{const x=s\\.objectAtIndex\\(i\\);o\\.push\\(\\{x:x\\.frame\\.origin\\.x,w:x\\.frame\\.size\\.width,notchTop:x\\.safeAreaInsets\\.top,notchLeft:x\\.auxiliaryTopLeftArea\\.size\\.width,notchRight:x\\.auxiliaryTopRightArea\\.size\\.width\\}\\)\\}JSON\\.stringify\\(o\\)|-e tell application \"System Events\" to tell process \"Vorssaint\" to click menu bar item 1 of menu bar 2|-l JavaScript -e Application\\(\"System Events\"\\)\\.processes\\[\"ControlCenter\"\\]\\.menuBars\\[0\\]\\.menuBarItems\\(\\)\\.find\\(i=>i\\.attributes\\[\"AXIdentifier\"\\]\\.value\\(\\)===\"com\\.apple\\.menuextra\\.clock\"\\)\\.click\\(\\)|-l JavaScript -e ObjC\\.import\\('CoreWLAN'\\);const i=\\$\\.CWWiFiClient\\.sharedWiFiClient\\.interface,c=i\\.wlanChannel;JSON\\.stringify\\(\\{on:i\\.powerOn,rssi:i\\.rssiValue,rate:i\\.transmitRate,ch:c\\.isNil\\(\\)\\?0:c\\.channelNumber,band:c\\.isNil\\(\\)\\?0:c\\.channelBand\\}\\))$"
+          },
+          {
+            "program": "/opt/cisco/secureclient/bin/vpn",
+            "argsRegex": "^-s state$"
+          },
+          {
+            "program": "/usr/sbin/scutil",
+            "argsRegex": "^--nc status incy$"
+          },
+          {
+            "program": "/opt/homebrew/bin/SwitchAudioSource",
+            "argsRegex": "^-c -t output -f json$"
+          },
+          {
+            "program": "/usr/sbin/ipconfig",
+            "argsRegex": "^getsummary en0$"
+          },
+          {
+            "program": "/usr/bin/env",
+            "argsRegex": "^-i /Library/Developer/CommandLineTools/usr/bin/python3 -I -c import ctypes as c,os,sys;l=c\\.CDLL\\(None\\);a=c\\.c_void_p\\(\\);l\\.posix_spawnattr_init\\(c\\.byref\\(a\\)\\);l\\.responsibility_spawnattrs_setdisclaim\\(c\\.byref\\(a\\),1\\);b=b'/opt/homebrew/bin/blueutil';v=\\[b,\\*map\\(os\\.fsencode,sys\\.argv\\[1:\\]\\)\\];p=c\\.c_int\\(\\);r=l\\.posix_spawn\\(c\\.byref\\(p\\),b,None,c\\.byref\\(a\\),\\(c\\.c_char_p\\*\\(len\\(v\\)\\+1\\)\\)\\(\\*v,None\\),None\\);sys\\.exit\\(r and 'posix_spawn failed' or os\\.waitstatus_to_exitcode\\(os\\.waitpid\\(p\\.value,0\\)\\[1\\]\\)\\) (-p|--connected --format json)$"
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "default",
+          "anchor": "top_left",
+          "offsetX": "0px",
+          "offsetY": "0px",
+          "width": "100%",
+          "height": "32px",
+          "monitorSelection": {
+            "type": "all"
+          },
+          "dockToEdge": {
+            "enabled": true,
+            "edge": "top",
+            "windowMargin": "0px"
+          }
+        }
+      ]
+    },
+    {
+      "name": "panel",
+      "htmlPath": "./panel.html",
+      "zOrder": "normal",
+      "shownInTaskbar": false,
+      "focused": true,
+      "resizable": false,
+      "transparent": true,
+      "includeFiles": [
+        "*.html",
+        "*.css",
+        "*.js"
+      ],
+      "caching": {
+        "defaultDuration": 604800,
+        "rules": []
+      },
+      "privileges": {
+        "shellCommands": [
+          {
+            "program": "/opt/homebrew/bin/SwitchAudioSource",
+            "argsRegex": "^(-[ac] -t (output|input) -f json|-t (output|input) -i [0-9]{1,6})$"
+          },
+          {
+            "program": "/usr/bin/osascript",
+            "argsRegex": "^(-e (get volume settings|set volume (output|input) volume [0-9]{1,3})|-l JavaScript -e ObjC\\.import\\('CoreWLAN'\\);const i=\\$\\.CWWiFiClient\\.sharedWiFiClient\\.interface,c=i\\.wlanChannel;JSON\\.stringify\\(\\{on:i\\.powerOn,rssi:i\\.rssiValue,rate:i\\.transmitRate,ch:c\\.isNil\\(\\)\\?0:c\\.channelNumber,band:c\\.isNil\\(\\)\\?0:c\\.channelBand\\}\\))$"
+          },
+          {
+            "program": "/opt/cisco/secureclient/bin/vpn",
+            "argsRegex": "^-s state$"
+          },
+          {
+            "program": "/usr/sbin/scutil",
+            "argsRegex": "^--nc (status|start|stop) incy$"
+          },
+          {
+            "program": "/bin/sh",
+            "argsRegex": "^-p cisco-vpn\\.sh (connect|disconnect)$"
+          },
+          {
+            "program": "/usr/sbin/ioreg",
+            "argsRegex": "^-rn AppleSmartBattery -d1$"
+          },
+          {
+            "program": "/usr/sbin/ipconfig",
+            "argsRegex": "^getsummary en0$"
+          },
+          {
+            "program": "/usr/sbin/networksetup",
+            "argsRegex": "^(-listpreferredwirelessnetworks en0|-setairportpower en0 (on|off)|-setairportnetwork en0 .{1,32})$"
+          },
+          {
+            "program": "/usr/bin/env",
+            "argsRegex": "^-i /Library/Developer/CommandLineTools/usr/bin/python3 -I -c import ctypes as c,os,sys;l=c\\.CDLL\\(None\\);a=c\\.c_void_p\\(\\);l\\.posix_spawnattr_init\\(c\\.byref\\(a\\)\\);l\\.responsibility_spawnattrs_setdisclaim\\(c\\.byref\\(a\\),1\\);b=b'/opt/homebrew/bin/blueutil';v=\\[b,\\*map\\(os\\.fsencode,sys\\.argv\\[1:\\]\\)\\];p=c\\.c_int\\(\\);r=l\\.posix_spawn\\(c\\.byref\\(p\\),b,None,c\\.byref\\(a\\),\\(c\\.c_char_p\\*\\(len\\(v\\)\\+1\\)\\)\\(\\*v,None\\),None\\);sys\\.exit\\(r and 'posix_spawn failed' or os\\.waitstatus_to_exitcode\\(os\\.waitpid\\(p\\.value,0\\)\\[1\\]\\)\\) (-p( [01])?|--paired --format json|--(connect|disconnect) [0-9a-fA-F]{2}(-[0-9a-fA-F]{2}){5})$"
+          },
+          {
+            "program": "/usr/bin/open",
+            "argsRegex": "^x-apple\\.systempreferences:com\\.apple\\.(wifi-settings-extension|BluetoothSettings)$"
+          }
+        ]
+      },
+      "presets": [
+        {
+          "name": "default",
+          "anchor": "top_right",
+          "offsetX": "-8px",
+          "offsetY": "36px",
+          "width": "360px",
+          "height": "400px",
+          "monitorSelection": {
+            "type": "primary"
+          },
+          "dockToEdge": {
+            "enabled": false,
+            "edge": null,
+            "windowMargin": "0px"
+          }
+        }
+      ]
+    }
+  ]
+}

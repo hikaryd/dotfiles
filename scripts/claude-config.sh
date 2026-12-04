@@ -37,10 +37,13 @@ def substitute(value, home):
     return value
 
 
-def merge(target, source):
+def merge(target, source, path=()):
     for key, value in source.items():
         if isinstance(value, dict) and isinstance(target.get(key), dict):
-            merge(target[key], value)
+            merge(target[key], value, path + (key,))
+        elif path == ("permissions",) and isinstance(value, list) and isinstance(target.get(key), list):
+            # Rules added via /permissions live only in the profile; replacing the list would drop them.
+            target[key] += [rule for rule in value if rule not in target[key]]
         else:
             target[key] = value
 

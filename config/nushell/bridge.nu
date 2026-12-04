@@ -3,7 +3,10 @@ def --wrapped claude [...args: string] {
   ^($nu.home-dir | path join ".local/bin/claude") ...$args
 }
 def --wrapped agy [...args: string] {
-  ^($nu.home-dir | path join ".local/bin/agy-manager") ...$args
+  ^/bin/zsh -c 'agy "$@"' agy ...$args
+}
+def --wrapped agy-api [...args: string] {
+  ^/bin/zsh -c 'agy-api "$@"' agy-api ...$args
 }
 alias zs = ^($env.DOTS_ROOT | path join "scripts/dots-zsh") --run
 

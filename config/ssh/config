@@ -3,13 +3,14 @@ Include ~/dots/config/ssh/*.local.conf
 Host router
     HostName 192.168.31.1
     User root
-    IdentityFile ~/.ssh/id_rsa_router
+    IdentityFile ~/.ssh/router.pub
+    ForwardAgent no
     IdentitiesOnly yes
     HostKeyAlgorithms +ssh-rsa
     PubkeyAcceptedAlgorithms +ssh-rsa
 
 Host *
-    ForwardAgent yes
+    ForwardAgent no
     AddKeysToAgent yes
     ServerAliveInterval 5
     ServerAliveCountMax 10

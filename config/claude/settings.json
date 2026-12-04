@@ -1,4 +1,8 @@
 {
+  "permissions": {
+    "allow": ["mcp__corp-safe"]
+  },
+  "disabledMcpjsonServers": ["corp-safe"],
   "model": "fable",
   "modelSettings": {
     "claude-opus-5-5": {

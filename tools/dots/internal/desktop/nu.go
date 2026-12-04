@@ -127,13 +127,6 @@ func prepareNu(root string, args []string) (string, []string, []string, error) {
 	statePath := filepath.Join(cache, "commands.json")
 	b, _ := os.ReadFile(statePath)
 	_ = json.Unmarshal(b, &state)
-	if state.Bridge == "" {
-		// Старые записи кэша уже содержат абсолютный путь bridge.
-		var previous [][]json.RawMessage
-		if json.Unmarshal(state.Signature, &previous) == nil && len(previous) > 4 && len(previous[4]) > 0 {
-			_ = json.Unmarshal(previous[4][0], &state.Bridge)
-		}
-	}
 	var compact bytes.Buffer
 	if state.Signature != nil {
 		_ = json.Compact(&compact, state.Signature)

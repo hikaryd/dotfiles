@@ -5,7 +5,7 @@ export SHELL=/bin/bash
 [ -f "$HOME/.config/shell/local-proxy.sh" ] && . "$HOME/.config/shell/local-proxy.sh"
 . "$HOME/.cargo/env"
 [ -r "$HOME/.config/shell/claude-guard.sh" ] && . "$HOME/.config/shell/claude-guard.sh"
-[ -r "$HOME/.config/shell/agy-manager.sh" ] && . "$HOME/.config/shell/agy-manager.sh"
+[ -r "$HOME/.config/shell/agy.sh" ] && . "$HOME/.config/shell/agy.sh"
 
 
 # Added by Antigravity CLI installer

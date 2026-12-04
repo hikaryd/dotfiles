@@ -127,7 +127,6 @@ const helpText = `
   dots style status          текущий профиль
   dots private init|check    приватные файлы, без вывода секретов
   dots tmux-style --current  применить профиль к tmux
-  dots ghostty-reload        перечитать конфиг Ghostty
   dots notify --test         тестовое уведомление
   dots nu [args...]          запустить Nushell
 
