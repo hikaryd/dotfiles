@@ -1,5 +1,0 @@
-{
-  "provider": "duckduckgo",
-  "proxy": "",
-  "geminiWeb": { "enabled": false }
-}

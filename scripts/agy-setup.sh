@@ -72,8 +72,8 @@ def clean_mcp_entry(cfg):
     return cleaned if (has_cmd or has_url) else None
 
 
-def build_mcp(repo, home, jcode_data):
-    replacements = {"@HOME@": str(home), "@JCODE_DATA@": str(jcode_data)}
+def build_mcp(repo, home, serena_data):
+    replacements = {"@HOME@": str(home), "@SERENA_DATA@": str(serena_data)}
     servers = {}
 
     base_path = repo / "config/antigravity/mcp.json"
@@ -210,7 +210,7 @@ def main():
     repo = pathlib.Path(os.environ["AGY_SETUP_REPO"]).resolve(strict=True)
     home = pathlib.Path.home().resolve(strict=True)
     xdg_data = pathlib.Path(os.environ.get("XDG_DATA_HOME") or (home / ".local/share"))
-    jcode_data = pathlib.Path(os.environ.get("JCODE_INTEGRATIONS_DIR") or (xdg_data / "jcode-integrations"))
+    serena_data = xdg_data / "serena"
 
     gemini_dir = home / ".gemini"
     config_dir = gemini_dir / "config"
@@ -249,7 +249,7 @@ def main():
             os.chmod(stage, 0o700)
             (stage / "plugin.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-            mcp_data = build_mcp(repo, home, jcode_data)
+            mcp_data = build_mcp(repo, home, serena_data)
             mcp_path = stage / "mcp_config.json"
             mcp_path.write_text(json.dumps(mcp_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             os.chmod(mcp_path, 0o600)

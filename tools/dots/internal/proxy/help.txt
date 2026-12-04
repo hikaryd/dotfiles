@@ -31,5 +31,5 @@ fallback нет. --ensure смотрит PID, listener и свежесть пр�
 без готового маршрута приложение не запускается.
 Сбой маршрута и его замена могут оборвать текущий TCP-запрос.
 Лог: ~/.config/xray-pi/supervisor.log (без секретов).
-Имена pi, xray-pi и local.dots.pi-proxy оставлены ради работающих Jcode,
-Jevgrep и Spotifast.
+Имена pi, xray-pi и local.dots.pi-proxy оставлены ради работающих Jevgrep
+и Spotifast.

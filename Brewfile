@@ -119,7 +119,7 @@ brew "biome"
 brew "jq-lsp"
 
 # Другие инструменты разработки
-brew "openclaw/tap/peekaboo" # Локальный MCP для управления macOS в Jcode
+brew "openclaw/tap/peekaboo" # Локальный MCP для управления macOS
 brew "sesh"    
 brew "acsandmann/tap/rift"
 brew "switchaudio-osx" # Список и выбор аудиовыхода для панели звука Zebar

@@ -36,6 +36,15 @@
       description: Расписание обновления Antigravity CLI
       stdout: true
       stderr: true
+    - command: |
+        set -eu
+        umask 077
+        dir="${XDG_DATA_HOME:-$HOME/.local/share}/serena"
+        "$dir/venv/bin/python" -c '' 2>/dev/null || uv venv --clear --python 3.13 "$dir/venv"
+        uv pip install --python "$dir/venv/bin/python" serena-agent==2.1.0
+      description: Serena MCP для Antigravity
+      stdout: true
+      stderr: true
     - command: bash scripts/agy-setup.sh
       description: Плагин Antigravity (навыки, правила, субагент и MCP)
       stdout: true

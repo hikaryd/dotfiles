@@ -31,14 +31,6 @@ func expand(s string) string {
 	}
 	return s
 }
-func envDefault(names []string, fallback string) string {
-	for _, n := range names {
-		if v := os.Getenv(n); v != "" {
-			return v
-		}
-	}
-	return fallback
-}
 func absolute(p string) string {
 	v, e := filepath.Abs(expand(p))
 	if e != nil {
@@ -93,20 +85,6 @@ func object(b []byte) (map[string]any, error) {
 	}
 	return d, nil
 }
-func readObject(p string, optional bool) (map[string]any, error) {
-	b, e := os.ReadFile(p)
-	if optional && os.IsNotExist(e) {
-		return map[string]any{}, nil
-	}
-	if e != nil {
-		return nil, fmt.Errorf("cannot read %s", filepath.Base(p))
-	}
-	d, e := object(b)
-	if e != nil {
-		return nil, fmt.Errorf("invalid JSON object in %s", filepath.Base(p))
-	}
-	return d, nil
-}
 func encode(d any) []byte {
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
@@ -114,22 +92,6 @@ func encode(d any) []byte {
 	e.SetIndent("", "  ")
 	_ = e.Encode(d)
 	return b.Bytes()
-}
-func merge(a, b map[string]any) map[string]any {
-	r := map[string]any{}
-	for k, v := range a {
-		r[k] = v
-	}
-	for k, v := range b {
-		vm, ok := v.(map[string]any)
-		rm, rok := r[k].(map[string]any)
-		if ok && rok {
-			r[k] = merge(rm, vm)
-		} else {
-			r[k] = v
-		}
-	}
-	return r
 }
 func stamp() string {
 	return fmt.Sprintf("%s-%d", time.Now().Format("20060102-150405"), time.Now().UnixNano())

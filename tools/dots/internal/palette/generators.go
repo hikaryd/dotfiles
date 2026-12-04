@@ -7,7 +7,6 @@ import (
 func (g generator) generateTool(name string) error {
 	ctx := g.context()
 	relative := ""
-	mkdir := false
 	switch name {
 	case "starship":
 		relative = "starship/starship.toml"
@@ -71,7 +70,7 @@ func (g generator) generateTool(name string) error {
 		}
 	case "yazi":
 		return g.yazi()
-	case "nushell", "jcode", "nvim", "zsh":
+	case "nushell", "nvim", "zsh":
 		switch name {
 		case "nushell":
 			relative = "nushell/ayu.nu"
@@ -79,15 +78,12 @@ func (g generator) generateTool(name string) error {
 			relative = "nvim/lua/core/palette.lua"
 		case "zsh":
 			relative = "zsh/palette.zsh"
-		case "jcode":
-			relative = "jcode/theme.toml"
-			mkdir = true
 		}
 		content, err := render(name, ctx)
 		if err != nil {
 			return err
 		}
-		if err := g.write(relative, content, mkdir); err != nil {
+		if err := g.write(relative, content, false); err != nil {
 			return err
 		}
 	default:

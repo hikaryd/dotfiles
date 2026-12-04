@@ -1,5 +1,5 @@
 - link:
-    # Общий desktop MCP для Jcode; чужие навыки не трогаем.
+    # Чужие навыки в ~/.agents/skills не трогаем.
     ~/.agents/skills/peekaboo:
       path: config/peekaboo/skill
       create: true
@@ -101,5 +101,13 @@
         install_plugin "KKV9/compress"                compress.yazi
         install_plugin "imsi32/yatline"               yatline.yazi
       description: Плагины yazi
+      stdout: true
+      stderr: true
+    - command: DISABLE_TELEMETRY=1 npx --yes skills@1.7.4 add https://github.com/JayPokale/Chisle/tree/v3.14.2 --global --agent universal --skill '*' --yes
+      description: Навыки Chisle
+      stdout: true
+      stderr: true
+    - command: DISABLE_TELEMETRY=1 npx --yes skills@1.7.4 add https://github.com/heydamir/unslop/tree/a6f121eee5f29c2f74976b75456feae8b66afb3a --global --agent universal --skill unslop --yes
+      description: Навык Unslop
       stdout: true
       stderr: true

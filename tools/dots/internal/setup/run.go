@@ -4,7 +4,6 @@ package setup
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 func Run(root string, args []string) int {
@@ -13,7 +12,7 @@ func Run(root string, args []string) int {
 		return 2
 	}
 	if args[0] == "--help" || args[0] == "-h" || len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
-		fmt.Println("Использование: dots-tools setup jcode-apply|jcode-neo4j-init|jevgrep-apply|claude-statusbar-preflight|claude-statusbar-apply|tinycast-hotkey|managed-links [args]")
+		fmt.Println("Использование: dots-tools setup jevgrep-apply|claude-statusbar-preflight|claude-statusbar-apply|tinycast-hotkey|managed-links [args]")
 		return 0
 	}
 	if args[0] != "managed-links" && len(args) != 1 {
@@ -26,11 +25,6 @@ func Run(root string, args []string) int {
 	}
 	var err error
 	switch args[0] {
-	case "jcode-apply":
-		err = jcodeApply(root)
-	case "jcode-neo4j-init":
-		data := absolute(envDefault([]string{"JCODE_INTEGRATIONS_DIR"}, filepath.Join(envDefault([]string{"XDG_DATA_HOME"}, filepath.Join(home(), ".local/share")), "jcode-integrations")))
-		_, err = jcodeNeo4jPassword(data)
 	case "jevgrep-apply":
 		err = jevgrepApply(root)
 	case "claude-statusbar-apply":

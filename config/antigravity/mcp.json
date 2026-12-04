@@ -4,7 +4,7 @@
       "url": "https://mcp.firecrawl.dev/v2/mcp-oauth"
     },
     "serena": {
-      "command": "@JCODE_DATA@/python/serena-agent/bin/serena",
+      "command": "@SERENA_DATA@/venv/bin/serena",
       "args": [
         "start-mcp-server",
         "--context",
@@ -22,7 +22,7 @@
         "false"
       ],
       "env": {
-        "SERENA_HOME": "@JCODE_DATA@/serena",
+        "SERENA_HOME": "@SERENA_DATA@",
         "PATH": "@HOME@/.cargo/bin:/opt/homebrew/bin:@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
       }
     }

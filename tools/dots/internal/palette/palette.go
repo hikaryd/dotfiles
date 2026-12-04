@@ -14,7 +14,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-var toolNames = []string{"ghostty", "starship", "nushell", "tmux", "lazygit", "yazi", "jcode", "nvim", "zsh", "gitk", "fastfetch"}
+var toolNames = []string{"ghostty", "starship", "nushell", "tmux", "lazygit", "yazi", "nvim", "zsh", "gitk", "fastfetch"}
 
 type palette map[string]map[string]string
 

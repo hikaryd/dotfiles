@@ -38,7 +38,6 @@ func readStyle() string {
 
 var presentation = [][2]string{{"status-left", "#{?client_prefix,#[fg=#99ffe4],#[fg=#ececec]} PRESENTATION "}, {"window-status-format", " #I terminal "}, {"window-status-current-format", "#[fg=#ffc799,bold] #I terminal#{?window_zoomed_flag, +,} "}}
 
-
 const snapshotOption = "@dots-style-snapshot"
 
 func tmuxStyle(mode string) error {

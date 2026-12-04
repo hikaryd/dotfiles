@@ -19,7 +19,6 @@ package-lock.json
 # Local AI tools and graph indexes (unanchored: apply at any depth).
 .serena/
 .codegraphcontext/
-.jcode/
 .neo4j/
 *.cgc
 index.scip
