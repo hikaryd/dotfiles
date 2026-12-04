@@ -7,7 +7,7 @@ description: Control macOS desktop apps through Peekaboo MCP. Use for screenshot
 
 Use the `peekaboo` MCP server. Discover its tools through the client's MCP
 tool search filtered by server `peekaboo`; inspect schemas before calling.
-Desktop tools are local. Built-in `agent`, `analyze` and `browser` tools are excluded;
+Desktop tools are local. Never call Peekaboo's `agent`, `analyze` or `browser` tools;
 the calling agent supplies reasoning and vision without extra Peekaboo API keys.
 
 1. Check `permissions` when starting desktop work or diagnosing a permission error.
@@ -47,4 +47,4 @@ Use a fresh snapshot after mutations; cached or historical element IDs are not
 new evidence. Prefer window-only captures to keep unrelated private UI out of
 the model context.
 
-Primary reference: [Peekaboo MCP](https://github.com/openclaw/Peekaboo/blob/v4.9.2/docs/MCP.md).
+Primary reference: [Peekaboo MCP](https://github.com/openclaw/Peekaboo/blob/v4.9.10/docs/MCP.md).

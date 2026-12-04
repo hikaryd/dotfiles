@@ -1,5 +1,11 @@
 {
   "mcpServers": {
+    "peekaboo": {
+      "type": "stdio",
+      "command": "/opt/homebrew/bin/peekaboo",
+      "args": ["mcp", "--allow-foreground"],
+      "env": {"PEEKABOO_DISABLE_TOOLS": "agent,analyze,browser"}
+    },
     "firecrawl": {
       "type": "http",
       "url": "https://mcp.firecrawl.dev/v2/mcp-oauth"
