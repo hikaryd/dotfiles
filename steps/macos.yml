@@ -30,6 +30,10 @@
       command: scripts/spellcheck-app.sh
       stdout: true
       stderr: true
+    - description: "Dimmer.app: затемнение белого экрана в темноте"
+      command: scripts/dimmer-app.sh
+      stdout: true
+      stderr: true
     - description: "Повтор клавиш вместо меню акцентов"
       command: >-
         defaults write NSGlobalDomain ApplePressAndHoldEnabled -bool false
