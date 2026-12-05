@@ -126,6 +126,8 @@ brew "switchaudio-osx" # Список и выбор аудиовыхода дл�
 brew "blueutil" # Bluetooth в баре Zebar
 brew "fastfetch"    
 brew "ffmpeg"    
+brew "llama.cpp" # Локальная модель для pi-local
+brew "pi-coding-agent"
 
 # Дополнения для bat
 brew "bat-extras" 
