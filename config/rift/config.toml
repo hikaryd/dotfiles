@@ -95,6 +95,7 @@ app_rules = [
   # "1": браузеры и Comet
   { app_name = "Ora", workspace = "1" },
   { app_name = "Comet", workspace = "1" },
+  { app_id = "com.brave.Browser", workspace = "1" },
 
   # "2": Misc / музыка
   { app_id = "rocks.spotifast.Spotifast", workspace = "2" },
