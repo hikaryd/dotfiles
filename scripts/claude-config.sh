@@ -15,6 +15,7 @@ python3 -I - <<'PY'
 import json
 import os
 import pathlib
+import shutil
 import stat
 import sys
 import tempfile
@@ -27,14 +28,36 @@ def read_object(path):
     return data
 
 
-def substitute(value, home):
+def find_docker():
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d)]
+    for extra in ("/opt/homebrew/bin", "/usr/local/bin"):
+        if extra not in dirs:
+            dirs.append(extra)
+    return shutil.which("docker", path=os.pathsep.join(dirs)) or ""
+
+
+def substitute(value, replacements):
     if isinstance(value, str):
-        return value.replace("@HOME@", home)
+        for token, target in replacements.items():
+            value = value.replace(token, target)
+        return value
     if isinstance(value, list):
-        return [substitute(item, home) for item in value]
+        return [substitute(item, replacements) for item in value]
     if isinstance(value, dict):
-        return {key: substitute(item, home) for key, item in value.items()}
+        return {key: substitute(item, replacements) for key, item in value.items()}
     return value
+
+
+def is_available_mcp(cfg):
+    if not isinstance(cfg, dict):
+        return False
+    if "command" in cfg:
+        cmd = cfg["command"]
+        if not isinstance(cmd, str) or not cmd.strip():
+            return False
+        if os.path.isabs(cmd) and not (os.path.isfile(cmd) and os.access(cmd, os.X_OK)):
+            return False
+    return True
 
 
 def merge(target, source, path=()):
@@ -105,15 +128,31 @@ def main():
     if update_json(profile / "settings.json", lambda data: merge(data, settings)):
         changes.append("settings.json")
 
+    replacements = {"@HOME@": str(home), "@DOCKER@": find_docker()}
     servers = {}
+    unavailable = set()
     for name in ("mcp.json", "mcp.private.json"):
         path = repo / name
         if path.exists():
             found = read_object(path).get("mcpServers")
             if not isinstance(found, dict):
                 raise RuntimeError(f"Expected mcpServers object in {path}")
-            servers.update(substitute(found, str(home)))
-    if update_json(profile / ".claude.json", lambda data: data.setdefault("mcpServers", {}).update(servers)):
+            for server_name, cfg in substitute(found, replacements).items():
+                if is_available_mcp(cfg):
+                    servers[server_name] = cfg
+                    unavailable.discard(server_name)
+                else:
+                    servers.pop(server_name, None)
+                    unavailable.add(server_name)
+
+    def apply_mcp(data):
+        mcp = data.setdefault("mcpServers", {})
+        for server_name in unavailable:
+            if server_name in mcp and not is_available_mcp(mcp[server_name]):
+                mcp.pop(server_name, None)
+        mcp.update(servers)
+
+    if update_json(profile / ".claude.json", apply_mcp):
         changes.append("MCP")
 
     # Under the guard ~/.claude/rules is only a project-level directory, where links leaving the project are skipped.

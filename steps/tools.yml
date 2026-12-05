@@ -111,3 +111,21 @@
       description: Навык Unslop
       stdout: true
       stderr: true
+    - command: |
+        set -eu
+        DISABLE_TELEMETRY=1 npx --yes skills@1.7.4 add https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/tree/a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5 --global --agent universal --skill ui-ux-pro-max --yes
+        # Upstream paths only resolve for the Claude plugin install.
+        sed -i '' "s|\${CLAUDE_PLUGIN_ROOT}/.claude/skills/ui-ux-pro-max|$HOME/.agents/skills/ui-ux-pro-max|g" "$HOME/.agents/skills/ui-ux-pro-max/SKILL.md"
+      description: Навык UI UX Pro Max
+      stdout: true
+      stderr: true
+    - command: |
+        set -eu
+        docker_bin="$(PATH="${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin" command -v docker 2>/dev/null || true)"
+        if [ -n "$docker_bin" ] && "$docker_bin" info >/dev/null 2>&1; then
+          image="$(python3 -I -c 'import json; print(json.load(open("config/claude/mcp.json"))["mcpServers"]["sharp-search"]["args"][-1])')"
+          "$docker_bin" image inspect "$image" >/dev/null 2>&1 || "$docker_bin" pull "$image"
+        fi
+      description: Docker-образ sharp-search MCP
+      stdout: true
+      stderr: true

@@ -72,8 +72,21 @@ def clean_mcp_entry(cfg):
     return cleaned if (has_cmd or has_url) else None
 
 
+def find_docker():
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d)]
+    for extra in ("/opt/homebrew/bin", "/usr/local/bin"):
+        if extra not in dirs:
+            dirs.append(extra)
+    return shutil.which("docker", path=os.pathsep.join(dirs)) or ""
+
+
+def is_executable_cmd(cfg):
+    cmd = cfg.get("command")
+    return not (isinstance(cmd, str) and os.path.isabs(cmd) and not (os.path.isfile(cmd) and os.access(cmd, os.X_OK)))
+
+
 def build_mcp(repo, home, serena_data):
-    replacements = {"@HOME@": str(home), "@SERENA_DATA@": str(serena_data)}
+    replacements = {"@HOME@": str(home), "@SERENA_DATA@": str(serena_data), "@DOCKER@": find_docker()}
     servers = {}
 
     base_path = repo / "config/antigravity/mcp.json"
@@ -83,10 +96,7 @@ def build_mcp(repo, home, serena_data):
         raise RuntimeError(f"Expected mcpServers object in {base_path}")
     for name, cfg in base_servers.items():
         resolved = clean_mcp_entry(substitute(cfg, replacements))
-        if not resolved:
-            continue
-        cmd = resolved.get("command")
-        if cmd and os.path.isabs(cmd) and not os.access(cmd, os.X_OK):
+        if not resolved or not is_executable_cmd(resolved):
             continue
         servers[name] = resolved
 
@@ -101,7 +111,7 @@ def build_mcp(repo, home, serena_data):
             if isinstance(raw_servers, dict):
                 for name, cfg in raw_servers.items():
                     cleaned = clean_mcp_entry(cfg)
-                    if cleaned:
+                    if cleaned and is_executable_cmd(cleaned):
                         servers[name] = cleaned
 
     for overlay in (

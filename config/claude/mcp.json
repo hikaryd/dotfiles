@@ -9,6 +9,25 @@
     "firecrawl": {
       "type": "http",
       "url": "https://mcp.firecrawl.dev/v2/mcp-oauth"
+    },
+    "sharp-search": {
+      "type": "stdio",
+      "command": "@DOCKER@",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "--read-only",
+        "--tmpfs",
+        "/tmp",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--memory",
+        "512m",
+        "ghcr.io/belluxx/sharp-search-mcp:1.1.1@sha256:5c10827982aaa36aa45eb1b07d9ddaf3dffcf429b44ec591e4567ab8bc07f565"
+      ]
     }
   }
 }
