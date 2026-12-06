@@ -1,33 +1,23 @@
 #!/usr/bin/env bash
-# pi on a local Qwen4 behind a llama.cpp router; `pi-local pull` once online, then it works offline.
+# pi on a local Qwen4 (Strata Compact pack). Set up once online with:
+#   strata launch --family qwen4-35b-a3b --model compact --context 64k --vision off \
+#     --tune skip --access local --port 9939 --save-preset pi --no-tui --yes
 set -euo pipefail
 
-port=9939
-url=http://127.0.0.1:$port
-preset=$HOME/.config/llama/models.ini
-
-if [ "${1-}" = pull ]; then
-  # Two downloaders append to the same partial file and corrupt it.
-  ! pgrep -f '^llama download' >/dev/null || { echo 'pi-local: загрузка уже идёт' >&2; exit 1; }
-  exec llama download --no-mmproj -hf "$(sed -n 's/^hf-repo = //p' "$preset")"
-fi
-
+url=http://127.0.0.1:9939
 up() { curl -fsS --noproxy '*' "$url/health" >/dev/null 2>&1; }
 
-# The router is shared and outlives sessions; the preset puts the idle model to sleep to free RAM.
+# Any exit, terminal close included, gives back the model's RAM unless another pi-local session still uses it.
+trap '! pgrep -f "pi --offline --model local/qwen4" >/dev/null && strata launch --preset pi --stop >/dev/null 2>&1; :' EXIT
+
 if ! up; then
   log=$HOME/Library/Logs/pi-local.log
-  nohup llama-server --host 127.0.0.1 --port "$port" --models-max 1 --models-preset "$preset" </dev/null >"$log" 2>&1 &
-  pid=$!
-  until up; do
-    kill -0 "$pid" 2>/dev/null || up || { tail -20 "$log" >&2; exit 1; }
-    sleep 0.2
-  done
+  strata launch --preset pi --no-tui --yes >"$log" 2>&1 || { tail -20 "$log" >&2; exit 1; }
+  for _ in $(seq 300); do up && break; sleep 1; done
+  up || { echo "pi-local: Strata не поднялась, лог $log" >&2; exit 1; }
 fi
 
 # pi's HTTP client proxies loopback too unless NO_PROXY exempts it.
 export NO_PROXY=127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY} no_proxy=127.0.0.1,localhost${no_proxy:+,$no_proxy}
 pi --offline --model local/qwen4 "$@" || status=$?
-# The model holds ~17 GB of a 24 GB Mac; return it now instead of after the idle timeout.
-curl -fsS --noproxy '*' -H 'Content-Type: application/json' -d '{"model":"qwen4"}' "$url/models/unload" >/dev/null 2>&1 || :
 exit "${status:-0}"

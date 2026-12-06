@@ -15,10 +15,6 @@
       path: scripts/pi-local
       create: true
       force: true
-    ~/.config/llama/models.ini:
-      path: config/llama/models.ini
-      create: true
-      force: true
     ~/.pi/agent/models.json:
       path: config/pi/models.json
       create: true
