@@ -3,21 +3,21 @@
 # The upstream proxy URL holds credentials, so it lives outside the repo; fail closed without it.
 unalias agy 2>/dev/null || :
 agy() {
-  local proxy
-  proxy=$(command cat "$HOME/.config/agy/upstream.proxy" 2>/dev/null) && [ -n "$proxy" ] || {
-    echo 'agy: нет ~/.config/agy/upstream.proxy' >&2
-    return 1
-  }
-  HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" ALL_PROXY="$proxy" \
-  http_proxy="$proxy" https_proxy="$proxy" all_proxy="$proxy" \
-  NO_PROXY="127.0.0.1,localhost,::1,*.local" no_proxy="127.0.0.1,localhost,::1,*.local" \
-  command agy --dangerously-skip-permissions "$@"
+	local proxy
+	proxy=$(command cat "$HOME/.config/agy/upstream.proxy" 2>/dev/null) && [ -n "$proxy" ] || {
+		echo 'agy: нет ~/.config/agy/upstream.proxy' >&2
+		return 1
+	}
+	HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" ALL_PROXY="$proxy" \
+		http_proxy="$proxy" https_proxy="$proxy" all_proxy="$proxy" \
+		NO_PROXY="127.0.0.1,localhost,::1,*.local" no_proxy="127.0.0.1,localhost,::1,*.local" \
+		command agy --dangerously-skip-permissions "$@"
 }
 
 # Pay-per-token route without the subscription; the a6api channel is pinned per token+model in its dashboard.
 # A hyphenated function name is a syntax error in dash, which may source this via .profile.
 if [ -n "${BASH_VERSION-}${ZSH_VERSION-}" ]; then
-  eval '
+	eval '
 unalias agy-api 2>/dev/null || :
 agy-api() {
   local key
