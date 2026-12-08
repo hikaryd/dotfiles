@@ -30,6 +30,7 @@ p.add_argument("-i", "--input", help="part of the input device name (default: sy
 p.add_argument("-m", "--model", default="dpdfnet2_48khz_hr", choices=["dpdfnet2_48khz_hr", "dpdfnet8_48khz_hr"])
 p.add_argument("-a", "--attn-limit-db", type=db, help="cap noise suppression, e.g. 12; default: unlimited")
 p.add_argument("-l", "--list", action="store_true", help="list audio devices")
+p.add_argument("-c", "--check", type=float, metavar="SEC", help="record SEC seconds, then play them raw and denoised")
 args = p.parse_args()
 
 if args.list:
@@ -44,7 +45,6 @@ def find(name, kind):
     return hits[0]
 
 
-sink = find(SINK, "output")
 src = find(args.input, "input") if args.input else sd.query_devices(kind="input")
 if "blackhole" in src["name"].lower():
     sys.exit("denoise-mic: вход по умолчанию — BlackHole, это петля; укажи микрофон через --input")
@@ -59,14 +59,33 @@ enhancer.reset()
 xruns = 0
 
 
-def callback(indata, outdata, frames, time, status):
-    global raw, xruns
-    xruns += bool(status)
-    mono = indata[:, 0]
+def denoise(mono):
+    global raw
     out = enhancer.process(mono, sample_rate=SR)
     raw = np.concatenate([raw, mono])
     dry, raw = raw[: len(out)], raw[len(out):]
-    out = out * (1 - keep) + dry * keep
+    return out * (1 - keep) + dry * keep
+
+
+if args.check:
+    speaker = sd.query_devices(kind="output")["name"]
+    if "blackhole" in speaker.lower():
+        sys.exit("denoise-mic: системный выход — BlackHole, ничего не услышишь; переключи выход на наушники/колонки")
+    print(f"Запись {args.check:g} с с «{src['name']}» — говори, пошуми рядом…", file=sys.stderr)
+    mono = sd.rec(int(args.check * SR), samplerate=SR, channels=1, dtype="float32", device=src["index"], blocking=True)[:, 0]
+    clean = np.concatenate([denoise(mono[i:i + HOP]) for i in range(0, len(mono), HOP)])
+    for label, audio in (("как было", mono), ("после DPDFNet", clean)):
+        print(f"▶ {label} → {speaker}", file=sys.stderr)
+        sd.play(audio, SR, blocking=True)
+    sys.exit()
+
+sink = find(SINK, "output")
+
+
+def callback(indata, outdata, frames, time, status):
+    global xruns
+    xruns += bool(status)
+    out = denoise(indata[:, 0])
     n = min(len(out), frames)
     outdata[:n] = out[:n, None]
     outdata[n:] = 0
