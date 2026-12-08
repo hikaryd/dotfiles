@@ -6,8 +6,13 @@
 # exclude-newer = "2026-12-09T00:00:00Z"
 # ///
 import argparse
+import fcntl
 import math
+import os
+import select
+import stat
 import sys
+import time
 
 import numpy as np
 import sounddevice as sd
@@ -36,6 +41,21 @@ args = p.parse_args()
 if args.list:
     print(sd.query_devices())
     sys.exit()
+
+# Two instances (manual + DenoiseWatch) would both write into BlackHole and double the voice.
+# The PID inside tells DenoiseWatch which CoreAudio client is this process, not a real reader.
+if not args.check:
+    lock = os.open(os.path.expanduser("~/Library/Caches/denoise-mic.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    for _ in range(10):  # DenoiseWatch probes the lock for an instant every second
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            time.sleep(0.1)
+    else:
+        sys.exit("denoise-mic: уже запущен")
+    os.ftruncate(lock, 0)
+    os.write(lock, str(os.getpid()).encode())
 
 
 def find(name, kind):
@@ -95,9 +115,13 @@ with sd.Stream(device=(src["index"], sink["index"]), samplerate=SR, blocksize=HO
                channels=(1, 2), dtype="float32", latency="low", callback=callback) as stream:
     print(f"{src['name']} → DPDFNet ({args.model}) → {SINK}. Ctrl+C — стоп.", file=sys.stderr)
     seen = 0
+    # Under DenoiseWatch stdin is its pipe: EOF means the watcher died, so do not keep the mic open.
+    orphan_check = stat.S_ISFIFO(os.fstat(0).st_mode)
     try:
         while stream.active:
             sd.sleep(1000)
+            if orphan_check and select.select([0], [], [], 0)[0] and not os.read(0, 1):
+                sys.exit("denoise-mic: DenoiseWatch завершился, выхожу")
             if xruns != seen:
                 print(f"denoise-mic: сбоев аудио {xruns - seen}", file=sys.stderr)
                 seen = xruns
