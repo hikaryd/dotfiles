@@ -4,6 +4,12 @@
 #     --tune skip --access local --port 9939 --save-preset pi --no-tui --yes
 set -euo pipefail
 
+# Absolute path: shells alias pi to this script, and the Nushell bridge puts that alias first in PATH.
+real_pi=/opt/homebrew/bin/pi
+case ${1-} in
+install | remove | uninstall | update | list | config | auth | mcp | -h | --help | -v | --version) exec "$real_pi" "$@" ;;
+esac
+
 url=http://127.0.0.1:9939
 up() { curl -fsS --noproxy '*' "$url/health" >/dev/null 2>&1; }
 
@@ -19,5 +25,5 @@ fi
 
 # pi's HTTP client proxies loopback too unless NO_PROXY exempts it.
 export NO_PROXY=127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY} no_proxy=127.0.0.1,localhost${no_proxy:+,$no_proxy}
-pi --offline --model local/qwen4 "$@" || status=$?
+"$real_pi" --offline --model local/qwen4 "$@" || status=$?
 exit "${status:-0}"
