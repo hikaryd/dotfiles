@@ -26,10 +26,6 @@
       stderr: true
     - description: "Батарея и звук в Vorssaint"
       command: scripts/vorssaint-defaults.sh
-    - description: "SpellcheckMac.app в Applications + автозапуск"
-      command: scripts/spellcheck-app.sh
-      stdout: true
-      stderr: true
     - description: "Dimmer.app: затемнение белого экрана в темноте"
       command: scripts/dimmer-app.sh
       stdout: true
