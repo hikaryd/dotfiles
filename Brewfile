@@ -140,6 +140,7 @@ brew "kcat"
 cask "1password"
 cask "1password-cli"
 cask "ghostty"
+cask "blackhole-2ch" # Виртуальный микрофон для denoise-mic
 cask "font-ibm-plex-mono"
 cask "mos"       
 cask "karabiner-elements"

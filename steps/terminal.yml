@@ -15,6 +15,10 @@
       path: scripts/pi-local
       create: true
       force: true
+    ~/.local/bin/denoise-mic:
+      path: scripts/denoise-mic
+      create: true
+      force: true
     ~/.pi/agent/models.json:
       path: config/pi/models.json
       create: true

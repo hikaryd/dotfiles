@@ -1,0 +1,87 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["dpdfnet==0.6.0", "sounddevice==0.5.6"]
+# [tool.uv]
+# exclude-newer = "2026-12-09T00:00:00Z"
+# ///
+import argparse
+import math
+import sys
+
+import numpy as np
+import sounddevice as sd
+import dpdfnet
+
+SR = 48000  # the 48 kHz HR models' native rate: no resampling, so output stays sample-aligned with input
+HOP = SR // 100
+SINK = "BlackHole 2ch"
+
+
+def db(v):
+    x = float(v)
+    if math.isnan(x) or x < 0:
+        raise argparse.ArgumentTypeError("нужно число ≥ 0")
+    return x
+
+
+p = argparse.ArgumentParser(prog="denoise-mic", description="Чистит микрофон через DPDFNet в BlackHole 2ch; в звонилке выбери BlackHole как микрофон.")
+p.add_argument("-i", "--input", help="part of the input device name (default: system default input)")
+p.add_argument("-m", "--model", default="dpdfnet2_48khz_hr", choices=["dpdfnet2_48khz_hr", "dpdfnet8_48khz_hr"])
+p.add_argument("-a", "--attn-limit-db", type=db, help="cap noise suppression, e.g. 12; default: unlimited")
+p.add_argument("-l", "--list", action="store_true", help="list audio devices")
+args = p.parse_args()
+
+if args.list:
+    print(sd.query_devices())
+    sys.exit()
+
+
+def find(name, kind):
+    hits = [d for d in sd.query_devices() if name.lower() in d["name"].lower() and d[f"max_{kind}_channels"] > 0]
+    if not hits:
+        sys.exit(f"denoise-mic: нет {kind}-устройства «{name}» (см. denoise-mic --list)")
+    return hits[0]
+
+
+sink = find(SINK, "output")
+src = find(args.input, "input") if args.input else sd.query_devices(kind="input")
+if "blackhole" in src["name"].lower():
+    sys.exit("denoise-mic: вход по умолчанию — BlackHole, это петля; укажи микрофон через --input")
+
+keep = 0.0 if args.attn_limit_db is None else 10 ** (-args.attn_limit_db / 20)
+enhancer = dpdfnet.StreamEnhancer(model=args.model)
+# The model's output lags its input by two windows; delay the dry signal to match or the blend comb-filters.
+raw = np.zeros(2 * enhancer._win_len, dtype=np.float32)
+# The first ONNX run can take >100 ms; do it before the 10 ms callback deadline applies.
+enhancer.process(np.zeros(enhancer._win_len, np.float32), sample_rate=SR)
+enhancer.reset()
+xruns = 0
+
+
+def callback(indata, outdata, frames, time, status):
+    global raw, xruns
+    xruns += bool(status)
+    mono = indata[:, 0]
+    out = enhancer.process(mono, sample_rate=SR)
+    raw = np.concatenate([raw, mono])
+    dry, raw = raw[: len(out)], raw[len(out):]
+    out = out * (1 - keep) + dry * keep
+    n = min(len(out), frames)
+    outdata[:n] = out[:n, None]
+    outdata[n:] = 0
+
+
+with sd.Stream(device=(src["index"], sink["index"]), samplerate=SR, blocksize=HOP,
+               channels=(1, 2), dtype="float32", latency="low", callback=callback) as stream:
+    print(f"{src['name']} → DPDFNet ({args.model}) → {SINK}. Ctrl+C — стоп.", file=sys.stderr)
+    seen = 0
+    try:
+        while stream.active:
+            sd.sleep(1000)
+            if xruns != seen:
+                print(f"denoise-mic: сбоев аудио {xruns - seen}", file=sys.stderr)
+                seen = xruns
+    except KeyboardInterrupt:
+        sys.exit()
+sys.exit("denoise-mic: аудиопоток остановился (устройство отключено?)")
