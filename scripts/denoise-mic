@@ -6,6 +6,7 @@
 # exclude-newer = "2026-12-09T00:00:00Z"
 # ///
 import argparse
+import ctypes
 import fcntl
 import math
 import os
@@ -31,7 +32,7 @@ def db(v):
 
 
 p = argparse.ArgumentParser(prog="denoise-mic", description="Чистит микрофон через DPDFNet в BlackHole 2ch; в звонилке выбери BlackHole как микрофон.")
-p.add_argument("-i", "--input", help="part of the input device name (default: system default input)")
+p.add_argument("-i", "--input", help="part of the input device name (default: system default input, followed when it changes)")
 p.add_argument("-m", "--model", default="dpdfnet2_48khz_hr", choices=["dpdfnet2_48khz_hr", "dpdfnet8_48khz_hr"])
 p.add_argument("-a", "--attn-limit-db", type=db, help="cap noise suppression, e.g. 12; default: unlimited")
 p.add_argument("-l", "--list", action="store_true", help="list audio devices")
@@ -65,9 +66,29 @@ def find(name, kind):
     return hits[0]
 
 
-src = find(args.input, "input") if args.input else sd.query_devices(kind="input")
-if "blackhole" in src["name"].lower():
-    sys.exit("denoise-mic: вход по умолчанию — BlackHole, это петля; укажи микрофон через --input")
+def pick_input(prev=None):
+    src = find(args.input, "input") if args.input else sd.query_devices(kind="input")
+    if "blackhole" in src["name"].lower():
+        if prev:  # default switched to BlackHole mid-run: keep the mic we had
+            return find(prev, "input")
+        sys.exit("denoise-mic: вход по умолчанию — BlackHole, это петля; укажи микрофон через --input")
+    return src
+
+
+class PropAddr(ctypes.Structure):
+    _fields_ = [("selector", ctypes.c_uint32), ("scope", ctypes.c_uint32), ("element", ctypes.c_uint32)]
+
+
+coreaudio = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+DEFAULT_INPUT = PropAddr(int.from_bytes(b"dIn ", "big"), int.from_bytes(b"glob", "big"), 0)
+
+
+# PortAudio keeps the device list from its init, so the current default is asked from CoreAudio directly.
+def default_input():
+    dev, size = ctypes.c_uint32(), ctypes.c_uint32(4)
+    coreaudio.AudioObjectGetPropertyData(1, ctypes.byref(DEFAULT_INPUT), 0, None, ctypes.byref(size), ctypes.byref(dev))
+    return dev.value
+
 
 keep = 0.0 if args.attn_limit_db is None else 10 ** (-args.attn_limit_db / 20)
 enhancer = dpdfnet.StreamEnhancer(model=args.model)
@@ -88,6 +109,7 @@ def denoise(mono):
 
 
 if args.check:
+    src = pick_input()
     speaker = sd.query_devices(kind="output")["name"]
     if "blackhole" in speaker.lower():
         sys.exit("denoise-mic: системный выход — BlackHole, ничего не услышишь; переключи выход на наушники/колонки")
@@ -99,8 +121,6 @@ if args.check:
         sd.play(audio, SR, blocking=True)
     sys.exit()
 
-sink = find(SINK, "output")
-
 
 def callback(indata, outdata, frames, time, status):
     global xruns
@@ -111,20 +131,47 @@ def callback(indata, outdata, frames, time, status):
     outdata[n:] = 0
 
 
-with sd.Stream(device=(src["index"], sink["index"]), samplerate=SR, blocksize=HOP,
-               channels=(1, 2), dtype="float32", latency="low", callback=callback) as stream:
-    print(f"{src['name']} → DPDFNet ({args.model}) → {SINK}. Ctrl+C — стоп.", file=sys.stderr)
-    seen = 0
-    # Under DenoiseWatch stdin is its pipe: EOF means the watcher died, so do not keep the mic open.
-    orphan_check = stat.S_ISFIFO(os.fstat(0).st_mode)
+src = None
+failures = 0
+while True:
+    # Read before re-init: a switch in between then shows up as a mismatch on the first check.
+    mic = default_input()
+    sd._terminate()
+    sd._initialize()
+    raw = np.zeros(2 * enhancer._win_len, dtype=np.float32)
+    enhancer.reset()
     try:
-        while stream.active:
-            sd.sleep(1000)
-            if orphan_check and select.select([0], [], [], 0)[0] and not os.read(0, 1):
-                sys.exit("denoise-mic: DenoiseWatch завершился, выхожу")
-            if xruns != seen:
-                print(f"denoise-mic: сбоев аудио {xruns - seen}", file=sys.stderr)
-                seen = xruns
-    except KeyboardInterrupt:
-        sys.exit()
-sys.exit("denoise-mic: аудиопоток остановился (устройство отключено?)")
+        src, sink = pick_input(src and src["name"]), find(SINK, "output")
+        stream = sd.Stream(device=(src["index"], sink["index"]), samplerate=SR, blocksize=HOP,
+                           channels=(1, 2), dtype="float32", latency="low", callback=callback)
+    except sd.PortAudioError as e:
+        # A Bluetooth mic can be the default before its input profile is up.
+        failures += 1
+        if failures > 5:
+            raise
+        print(f"denoise-mic: не открыть микрофон ({e}), повтор", file=sys.stderr)
+        sd.sleep(1000)
+        continue
+    failures = 0
+    switched = False
+    with stream:
+        print(f"{src['name']} → DPDFNet ({args.model}) → {SINK}. Ctrl+C — стоп.", file=sys.stderr)
+        seen = xruns
+        # Under DenoiseWatch stdin is its pipe: EOF means the watcher died, so do not keep the mic open.
+        orphan_check = stat.S_ISFIFO(os.fstat(0).st_mode)
+        try:
+            while stream.active:
+                sd.sleep(1000)
+                if orphan_check and select.select([0], [], [], 0)[0] and not os.read(0, 1):
+                    sys.exit("denoise-mic: DenoiseWatch завершился, выхожу")
+                if xruns != seen:
+                    print(f"denoise-mic: сбоев аудио {xruns - seen}", file=sys.stderr)
+                    seen = xruns
+                if not args.input and default_input() != mic:
+                    switched = True
+                    break
+        except KeyboardInterrupt:
+            sys.exit()
+    if not switched and (args.input or default_input() == mic):
+        sys.exit("denoise-mic: аудиопоток остановился (устройство отключено?)")
+    print("denoise-mic: системный микрофон сменился, переключаюсь", file=sys.stderr)
