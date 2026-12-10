@@ -79,6 +79,19 @@ func claudeStatusbarPreflight() error {
 	return nil
 }
 
+func claudeStatusbarCommand(path string) string {
+	if !strings.ContainsAny(path, " \t\n'\"\\$`!&|;<>()*?[]{}") {
+		return path
+	}
+	if !strings.ContainsAny(path, "\"\\$`") {
+		return `"` + path + `"`
+	}
+	if !strings.Contains(path, "'") {
+		return "'" + path + "'"
+	}
+	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+}
+
 func claudeStatusbarApply() error {
 	profiles, err := claudeStatusbarProfiles()
 	if err != nil {
@@ -95,8 +108,10 @@ func claudeStatusbarApply() error {
 		}
 		data[i] = b
 	}
+	command := claudeStatusbarCommand(filepath.Join(home(), ".local/bin/cs"))
+	status := map[string]any{"type": "command", "command": command, "refreshInterval": json.Number("5")}
 	var changes []change
-	for _, profile := range profiles[1:] {
+	for idx, profile := range profiles {
 		settings := filepath.Join(profile, "settings.json")
 		prior, err := regularOptional(settings)
 		if err != nil {
@@ -109,11 +124,12 @@ func claudeStatusbarApply() error {
 				return fmt.Errorf("invalid JSON object in %s", settings)
 			}
 		}
-		command := "'" + strings.ReplaceAll(filepath.Join(home(), ".local/bin/cs"), "'", "'\\''") + "' render"
-		status := map[string]any{"type": "command", "command": command, "refreshInterval": json.Number("1")}
 		if !reflect.DeepEqual(current["statusLine"], status) {
 			current["statusLine"] = status
 			changes = append(changes, change{path: settings, data: encode(current), backup: privateBackup("claude-statusbar", settings), backupPrivate: true, expect: true, expected: prior})
+		}
+		if idx == 0 {
+			continue
 		}
 		for i, name := range claudeStatusbarFiles {
 			p := filepath.Join(profile, name)
