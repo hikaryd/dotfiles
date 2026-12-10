@@ -20,11 +20,12 @@
     - command: |
         if ! command -v rustup >/dev/null 2>&1; then
           echo "Установка Rust nightly..."
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain nightly --profile default
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain nightly --profile default --component rust-analyzer --component rust-src
           echo "Rust установлен"
         else
           echo "rustup уже есть, включаю nightly"
           rustup default nightly
+          rustup component add rust-analyzer rust-src
         fi
       description: Rust nightly
       stdout: true

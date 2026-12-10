@@ -21,7 +21,6 @@ brew "gh"
 
 # CLI утилиты
 brew "htop"
-brew "tree"
 brew "eza"      # Уже используется directory preview в Yazi
 brew "hyperfine" # Уже используется nvim-bench в zsh/Nushell
 brew "zoxide"
@@ -40,7 +39,6 @@ brew "lua"
 brew "luajit"
 brew "luarocks"
 brew "uv"
-brew "poetry"
 brew "node"
 brew "yazi"
 brew "homebrew-zathura/zathura/zathura"
@@ -81,9 +79,7 @@ brew "pyright"
 brew "ruff"
 
 # Rust
-brew "rust"
-brew "rustup"
-brew "rust-analyzer"
+# Тулчейн и rust-analyzer ставит rustup в steps/dependencies.yml
 
 # Go
 brew "go"
