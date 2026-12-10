@@ -37,6 +37,10 @@
     - description: "Повтор клавиш вместо меню акцентов"
       command: >-
         defaults write NSGlobalDomain ApplePressAndHoldEnabled -bool false
+    - description: "Быстрый автоповтор клавиш"
+      command: >-
+        defaults write NSGlobalDomain KeyRepeat -int 2 &&
+        defaults write NSGlobalDomain InitialKeyRepeat -int 15
     - description: "Отдельные Spaces на каждом мониторе"
       command: defaults write com.apple.spaces spans-displays -bool false
     - description: "Не переставлять Spaces по недавнему использованию"

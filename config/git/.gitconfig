@@ -18,6 +18,8 @@
 	editor = nvim
 	whitespace = error
 	preloadindex = true
+	fsmonitor = true
+	untrackedCache = true
 	hooksPath = ~/.config/git/hooks
 	pager = delta
 	excludesFile = ~/dots/config/git/.gitignore_global
@@ -35,7 +37,7 @@
 [advice]
 	addEmptyPathspec = false
 	pushNonFastForward = false
-	statushHints = false
+	statusHints = false
 
 [color]
 	ui = true
@@ -44,18 +46,29 @@
 	branch = auto
 
 [pull]
-	default = current
 	rebase = true
+
+[fetch]
+	prune = true
+
+[branch]
+	sort = -committerdate
+
+[rerere]
+	enabled = true
 
 [rebase]
 	autoStash = true
 	missingCommitsCheck = warn
+	autoSquash = true
+	updateRefs = true
 
 [merge]
-	conflictstyle = diff3
+	conflictstyle = zdiff3
 
 [diff]
 	colorMoved = default
+	algorithm = histogram
 
 [delta]
 	syntax-theme = ayu-dark
