@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# pi on a local Qwen4 (Strata Compact pack). Set up once online with:
-#   strata launch --family qwen4-35b-a3b --model compact --context 64k --vision off \
+# pi on a local Qwen4 (Strata Unsloth UD-IQ4_XS, streamed on Metal). Set up once online with:
+#   strata launch --family qwen4-35b-a3b --model ud-iq4_xs --context 64k --vision off --mtp off \
+#     --set conversation-cache-mib=0 --set expert-cache=64 \
+#     --set STRATA_METAL_KEEP_FREE_GB=10 --set STRATA_METAL_WIRE_ARENA=0 \
 #     --tune skip --access local --port 9939 --save-preset pi --no-tui --yes
 set -euo pipefail
 
@@ -13,17 +15,57 @@ esac
 url=http://127.0.0.1:9939
 up() { curl -fsS --noproxy '*' "$url/health" >/dev/null 2>&1; }
 
+# Serialize Strata start/stop via lifecycle.lock (FD 8) and track live sessions via kernel flock on FD 9.
+state_dir=$HOME/.local/state/pi-local
+sessions_dir=$state_dir/sessions
+lifecycle_lock=$state_dir/lifecycle.lock
+mkdir -p "$sessions_dir"
+session_file=$sessions_dir/$$
+registered=0
+
 # Any exit, terminal close included, gives back the model's RAM unless another pi-local session still uses it.
-trap '! pgrep -f "pi --offline --model local/qwen4" >/dev/null && strata launch --preset pi --stop >/dev/null 2>&1; :' EXIT
+cleanup() {
+  trap '' HUP TERM INT
+  set +e
+  exec 8>&- 2>/dev/null
+  [ "$registered" -eq 1 ] || return 0
+  exec 8>"$lifecycle_lock" && /usr/bin/lockf -s 8
+  exec 9>&- 2>/dev/null
+  rm -f "$session_file"
+  local f alive=0
+  for f in "$sessions_dir"/*; do
+    [ -f "$f" ] || continue
+    if /usr/bin/lockf -k -s -t 0 "$f" true 8>&-; then
+      rm -f "$f"
+    else
+      alive=1
+    fi
+  done
+  [ "$alive" -eq 0 ] && strata launch --preset pi --stop >/dev/null 2>&1 8>&-
+  exec 8>&- 2>/dev/null
+  :
+}
+trap cleanup EXIT
+
+# Trap Ctrl+C only while starting/waiting on Strata; interactive pi handles SIGINT itself.
+trap 'exit 130' INT
+exec 8>"$lifecycle_lock"
+/usr/bin/lockf -s 8
+exec 9>"$session_file"
+/usr/bin/lockf -s 9
+registered=1
 
 if ! up; then
   log=$HOME/Library/Logs/pi-local.log
-  strata launch --preset pi --no-tui --yes >"$log" 2>&1 || { tail -20 "$log" >&2; exit 1; }
+  strata launch --preset pi --no-tui --yes >"$log" 2>&1 8>&- 9>&- || { tail -20 "$log" >&2; exit 1; }
   for _ in $(seq 300); do up && break; sleep 1; done
   up || { echo "pi-local: Strata не поднялась, лог $log" >&2; exit 1; }
 fi
+exec 8>&-
+trap - INT
 
 # pi's HTTP client proxies loopback too unless NO_PROXY exempts it.
 export NO_PROXY=127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY} no_proxy=127.0.0.1,localhost${no_proxy:+,$no_proxy}
-"$real_pi" --offline --model local/qwen4 "$@" || status=$?
-exit "${status:-0}"
+status=0
+"$real_pi" --offline --model local/qwen4 --no-skills "$@" 9>&- || status=$?
+exit "$status"

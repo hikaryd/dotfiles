@@ -9,7 +9,7 @@
       "models": [
         {
           "id": "qwen4",
-          "name": "Qwen4 35B-A3B Compact",
+          "name": "Qwen4 35B-A3B UD-IQ4_XS",
           "reasoning": true,
           "thinkingLevelMap": {
             "off": "off",
