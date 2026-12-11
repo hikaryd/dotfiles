@@ -1,5 +1,6 @@
 # Ensure child processes see bash as SHELL
 export SHELL=/bin/bash
+export UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}"
 
 # Общий локальный VLESS-прокси для Jevgrep и Spotifast.
 [ -f "$HOME/.config/shell/local-proxy.sh" ] && . "$HOME/.config/shell/local-proxy.sh"
