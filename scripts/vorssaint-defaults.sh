@@ -6,15 +6,23 @@ readonly DOMAIN='com.vorssaint.utils'
 
 # A running app can overwrite externally applied preferences when it exits.
 # Stop it before writing, and restore it only after all preferences are saved.
+uid="$(id -u)"
 was_running=false
-if pgrep -x Vorssaint >/dev/null; then
+if pgrep -x -U "$uid" Vorssaint >/dev/null; then
 	was_running=true
-	osascript -e 'tell application "Vorssaint" to quit'
-	for ((attempt = 0; attempt < 50; attempt++)); do
-		pgrep -x Vorssaint >/dev/null || break
+	osascript -e 'tell application "Vorssaint" to quit' >/dev/null 2>&1 || true
+	for ((attempt = 0; attempt < 20; attempt++)); do
+		pgrep -x -U "$uid" Vorssaint >/dev/null || break
 		sleep 0.1
 	done
-	if pgrep -x Vorssaint >/dev/null; then
+	if pgrep -x -U "$uid" Vorssaint >/dev/null; then
+		pkill -TERM -x -U "$uid" Vorssaint 2>/dev/null || true
+		for ((attempt = 0; attempt < 30; attempt++)); do
+			pgrep -x -U "$uid" Vorssaint >/dev/null || break
+			sleep 0.1
+		done
+	fi
+	if pgrep -x -U "$uid" Vorssaint >/dev/null; then
 		echo 'Vorssaint did not quit; preferences were not changed.' >&2
 		exit 1
 	fi
@@ -25,6 +33,34 @@ fi
 for feature in mixer soundOutputSwitcher micMute musicBlock monitorPower; do
 	defaults write "$DOMAIN" "featureAvailable.$feature" -bool true
 done
+
+# ApolloShell owns Keep Awake (with lid closed) and the top notch bar; keep
+# Vorssaint's Keep Awake and Dynamic Island off so they do not conflict.
+for feature in keepAwake notch; do
+	defaults write "$DOMAIN" "featureAvailable.$feature" -bool false
+done
+defaults write "$DOMAIN" keepAwakeAutoStart -bool false
+defaults write "$DOMAIN" clamshellPreferred -bool false
+defaults write "$DOMAIN" notchEnabled -bool false
+defaults write "$DOMAIN" notchAgentsEnabled -bool false
+
+# Release pmset disablesleep only when Vorssaint itself owned it, and clear
+# vorssDisabledSleep fail-closed only after confirming SleepDisabled 0.
+vorss_disabled_sleep="$(defaults read "$DOMAIN" vorssDisabledSleep 2>/dev/null || echo 0)"
+if [[ "$vorss_disabled_sleep" == "1" ]]; then
+	pmset_state="$(pmset -g 2>/dev/null || true)"
+	if grep -qE 'SleepDisabled[[:space:]]+1' <<<"$pmset_state"; then
+		sudo -n /usr/bin/pmset disablesleep 0 >/dev/null 2>&1 \
+			|| sudo -n /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1 \
+			|| true
+		pmset_state="$(pmset -g 2>/dev/null || true)"
+	fi
+	if grep -qE 'SleepDisabled[[:space:]]+0' <<<"$pmset_state"; then
+		defaults write "$DOMAIN" vorssDisabledSleep -bool false
+	else
+		echo 'vorssaint-defaults: SleepDisabled not confirmed 0; run: sudo pmset -a disablesleep 0' >&2
+	fi
+fi
 
 # Power replaces AirStats: show the useful battery readings directly in the
 # menu bar while retaining the full Power panel in Vorssaint.

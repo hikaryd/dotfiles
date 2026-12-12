@@ -1,0 +1,73 @@
+/* Vesper Glass — modern Quickshell-inspired dark obsidian glass matched to Vesper palette */
+
+:root {
+  --apollo-theme-format: 1;
+  --apollo-theme-name: "Vesper Glass";
+  --apollo-theme-author: "dots";
+  --apollo-theme-description: "Obsidian frosted glass with warm Vesper peach & mint accents";
+  --apollo-theme-appearance: dark;
+
+  --apollo-accent-color: #ffc799;
+  --apollo-accent-gradient: linear-gradient(135deg, #ffe0c4 0%, #ffc799 55%, #ee9f6c 100%);
+  --apollo-secondary-accent-color: #99ffe4;
+  --apollo-on-accent-color: #12100e;
+
+  --apollo-background-color: #0b0b0e;
+  --apollo-surface-color: #141418;
+  --apollo-surface-opacity: 0.92;
+  --apollo-elevated-surface-color: #1f1f26;
+  --apollo-border-color: #ffffff1c;
+  --apollo-border-width: 1px;
+  --apollo-separator-color: #ffffff14;
+  --apollo-shadow-opacity: 0.55;
+
+  --apollo-text-color: #f0f0f3;
+  --apollo-secondary-text-color: #a6a6b2;
+  --apollo-muted-text-color: #6e6e7a;
+  --apollo-link-color: #99ffe4;
+
+  --apollo-selection-color: #ffc7992e;
+  --apollo-hover-color: #ffffff16;
+  --apollo-success-color: #8fd3a5;
+  --apollo-warning-color: #ffc799;
+  --apollo-danger-color: #ff8080;
+
+  --apollo-bar-color: #0e0e12;
+  --apollo-bar-gradient: linear-gradient(180deg, #16161d 0%, #0b0b0f 100%);
+  --apollo-bar-opacity: 0.84;
+  --apollo-bar-blur: 28px;
+  --apollo-bar-text-color: #ececf0;
+  --apollo-bar-icon-color: #c8c8d4;
+  --apollo-bar-radius: 0px;
+  --apollo-bar-padding: 12px;
+  --apollo-bar-item-spacing: 8px;
+
+  --apollo-panel-color: #131318;
+  --apollo-panel-gradient: linear-gradient(165deg, #1c1c24 0%, #101015 100%);
+  --apollo-panel-opacity: 0.88;
+  --apollo-panel-blur: 34px;
+  --apollo-panel-radius: 22px;
+  --apollo-panel-padding: 16px;
+
+  --apollo-card-color: #1b1b22;
+  --apollo-card-gradient: linear-gradient(180deg, #23232d 0%, #17171e 100%);
+  --apollo-card-radius: 15px;
+
+  --apollo-launcher-highlight-color: #292420;
+  --apollo-launcher-highlight-gradient: linear-gradient(90deg, #ffc79938 0%, #99ffe41a 100%);
+  --apollo-launcher-row-height: 44px;
+
+  --apollo-toast-color: #18181f;
+  --apollo-toast-gradient: linear-gradient(135deg, #22222b 0%, #14141a 100%);
+  --apollo-toast-text-color: #f0f0f3;
+  --apollo-toast-radius: 16px;
+
+  --apollo-monospace-font-family: "IBM Plex Mono";
+  --apollo-font-size: 13px;
+  --apollo-corner-radius: 14px;
+  --apollo-control-radius: 10px;
+  --apollo-spacing: 12px;
+  --apollo-glass: true;
+  --apollo-animations: true;
+  --apollo-shadows: true;
+}

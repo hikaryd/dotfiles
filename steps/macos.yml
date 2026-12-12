@@ -8,20 +8,20 @@
       path: config/rift/config.toml
       create: true
       force: true
-    ~/.glzr/zebar/rift-bar:
-      path: config/zebar/rift-bar
+    ~/Library/Application Support/ApolloShell/themes/VesperGlass.css:
+      path: config/apolloshell/themes/VesperGlass.css
       create: true
       force: true
-    ~/.glzr/zebar/settings.json:
-      path: config/zebar/settings.json
+    ~/Library/Application Support/ApolloShell/themes/AuroraShell.css:
+      path: config/apolloshell/themes/AuroraShell.css
       create: true
       force: true
 
 - shell:
     - description: "Tinycast на Option+A"
       command: build/bin/dots-tools setup tinycast-hotkey
-    - description: "Zebar в Applications + автозапуск"
-      command: scripts/zebar-install.sh
+    - description: "ApolloShell в ~/Applications + автозапуск"
+      command: scripts/apolloshell-install.sh
       stdout: true
       stderr: true
     - description: "Батарея и звук в Vorssaint"

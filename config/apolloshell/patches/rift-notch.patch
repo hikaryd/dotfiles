@@ -1,0 +1,813 @@
+diff --git a/Sources/ApolloShell/BarModules.swift b/Sources/ApolloShell/BarModules.swift
+index 7fb361a..f5c4528 100644
+--- a/Sources/ApolloShell/BarModules.swift
++++ b/Sources/ApolloShell/BarModules.swift
+@@ -24,6 +24,10 @@ private struct BarNotchKey: EnvironmentKey {
+     static let defaultValue: ClosedRange<CGFloat>? = nil
+ }
+ 
++private struct BarDisplayUUIDKey: EnvironmentKey {
++    static let defaultValue: String? = nil
++}
++
+ extension EnvironmentValues {
+     /// Leiste oben ueber der Menueleiste: Bereich der Kamera-Notch, x ab
+     /// linkem Rand der Leiste. Dort liegt nichts.
+@@ -32,6 +36,11 @@ extension EnvironmentValues {
+         set { self[BarNotchKey.self] = newValue }
+     }
+ 
++    var barDisplayUUID: String? {
++        get { self[BarDisplayUUIDKey.self] }
++        set { self[BarDisplayUUIDKey.self] = newValue }
++    }
++
+     /// Kante der Leiste: der Laufpunkt im Dock sitzt auf der Aussenseite.
+     var barSide: BarSide {
+         get { self[BarSideKey.self] }
+@@ -63,7 +72,7 @@ struct BarModuleContext {
+     var onDashboardTab: @MainActor (DashboardTab) -> Void = { _ in }
+     var onUtilities: @MainActor () -> Void = {}
+     var onPower: @MainActor () -> Void = {}
+-    var onSelectSpace: @MainActor (Int) -> Void = { _ in }
++    var onSelectSpace: @MainActor (Int, String?) -> Void = { _, _ in }
+     var onOpenApp: @MainActor (String) -> Void = { _ in }
+ }
+ 
+@@ -299,7 +308,7 @@ struct BarAppButton: View {
+                 Image(nsImage: info.icon)
+                     .resizable()
+                     .interpolation(.high)
+-                    .frame(width: 26, height: 26)
++                    .frame(width: 22, height: 22)
+             } else {
+                 Image(systemName: "app.dashed")
+                     .font(.system(size: 20))
+@@ -358,7 +367,7 @@ struct BarCPUModule: View {
+                         .stroke(Color.primary.opacity(0.15), lineWidth: 3)
+                     Circle()
+                         .trim(from: 0, to: model.usage ?? 0)
+-                        .stroke(style.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
++                        .stroke(style.secondaryAccent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                         .rotationEffect(.degrees(-90))
+                     Text(percent.map(String.init) ?? "–")
+                         .font(.system(size: 9, weight: .bold, design: .rounded))
+diff --git a/Sources/ApolloShell/LauncherApp.swift b/Sources/ApolloShell/LauncherApp.swift
+index 2a244db..eb513c5 100644
+--- a/Sources/ApolloShell/LauncherApp.swift
++++ b/Sources/ApolloShell/LauncherApp.swift
+@@ -302,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         SystemInputIndicator.setHidden(false)
+         appleDockHiding?.terminate()
+         appleDockHiding = nil
++        sidebar?.shutdown()
+         controller?.close()
+         dashboard?.shutdown()
+         media?.shutdown()
+@@ -313,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         // womoeglich auf eine Administrator-Frage. Bricht launchd das Ende
+         // dabei hart ab, ist das Dock schon wieder da.
+         appleDockHiding?.terminate()
++        sidebar?.shutdown()
+         controller?.close()
+         dashboard?.shutdown()
+         utilities?.shutdown()
+diff --git a/Sources/ApolloShell/Nexus.swift b/Sources/ApolloShell/Nexus.swift
+index bae75f5..3c88ac3 100644
+--- a/Sources/ApolloShell/Nexus.swift
++++ b/Sources/ApolloShell/Nexus.swift
+@@ -136,7 +136,8 @@ final class Nexus: NSObject, NSWindowDelegate {
+         let all = ShellScreens.current()
+         let hasBar = ShellScreens.targets(for: st.bar.screens, among: all).contains { $0.screen == screen }
+         guard hasBar else { return r }
+-        let w = Sidebar.width + Self.gap
++        let notch = st.bar.side == .top && st.bar.overMenuBar ? screen.safeAreaInsets.top : 0
++        let w = (notch > 0 ? notch : Sidebar.width) + Self.gap
+         switch st.bar.side {
+         case .left: r.origin.x += w; r.size.width -= w
+         case .right: r.size.width -= w
+diff --git a/Sources/ApolloShell/Sidebar.swift b/Sources/ApolloShell/Sidebar.swift
+index 33d5922..d67b337 100644
+--- a/Sources/ApolloShell/Sidebar.swift
++++ b/Sources/ApolloShell/Sidebar.swift
+@@ -115,7 +115,7 @@ final class Sidebar {
+             onDashboardTab: { [weak self] in self?.onDashboardTab($0) },
+             onUtilities: { [weak self] in self?.onUtilities() },
+             onPower: { [weak self] in self?.onPower() },
+-            onSelectSpace: { [spaces] in spaces.switchTo($0) },
++            onSelectSpace: { [spaces] index, displayUUID in spaces.switchTo(index, displayUUID: displayUUID) },
+             onOpenApp: { BarApps.open($0) }
+         )
+ 
+@@ -217,6 +217,10 @@ final class Sidebar {
+         for (i, b) in bars.values.enumerated() { b.arrive(after: 0.25 + Double(i) * 0.08) }
+     }
+ 
++    func shutdown() {
++        spaces.stop()
++    }
++
+     private var shown = true
+ 
+     private func rebuild() {
+diff --git a/Sources/ApolloShell/SidebarContent.swift b/Sources/ApolloShell/SidebarContent.swift
+index 38b9e28..9bc5128 100644
+--- a/Sources/ApolloShell/SidebarContent.swift
++++ b/Sources/ApolloShell/SidebarContent.swift
+@@ -263,6 +263,7 @@ private struct StatusCapsule: View {
+             }
+             .padding(side.isHorizontal ? .horizontal : .vertical, 4)
+             .background(Color.primary.opacity(0.08), in: .capsule)
++            .overlay(Capsule().strokeBorder(Color.white.opacity(0.11), lineWidth: 0.75))
+         }
+     }
+ 
+diff --git a/Sources/ApolloShell/SidebarModules.swift b/Sources/ApolloShell/SidebarModules.swift
+index b19c03d..9006254 100644
+--- a/Sources/ApolloShell/SidebarModules.swift
++++ b/Sources/ApolloShell/SidebarModules.swift
+@@ -30,30 +30,32 @@ enum SidebarMotion {
+ struct SidebarSpaces: View {
+     let model: SpacesModel
+     var style: BarWorkspacesOptions.Style = .dots
+-    var onSelect: (Int) -> Void = { _ in }
++    var onSelect: (Int, String?) -> Void = { _, _ in }
+     @Environment(\.shellStyle) private var shellStyle
+     @Environment(\.barSide) private var side
++    @Environment(\.barDisplayUUID) private var displayUUID
+ 
+     private static let slot: CGFloat = 26
+     private static let gap: CGFloat = 3
+ 
+     var body: some View {
+-        if let snapshot = model.snapshot {
++        if let snapshot = model.snapshot(for: displayUUID) {
+             let active = snapshot.activeIndex
+             let flat = side.isHorizontal
+             let start: Alignment = flat ? .leading : .top
+             ZStack(alignment: start) {
+-                dots(count: snapshot.desktops.count, active: active, tint: nil)
++                dots(count: snapshot.desktops.count, active: active, labels: snapshot.labels, tint: nil)
+                 if let active {
+                     Capsule()
+-                        .fill(shellStyle.accent)
++                        .fill(shellStyle.accentFill)
+                         .frame(width: Self.slot, height: Self.slot)
++                        .shadow(color: shellStyle.accent.opacity(0.32), radius: 5)
+                         .offset(x: flat ? Self.offset(active) : 0, y: flat ? 0 : Self.offset(active))
+                     // Wie Caelestias Colouriser: was unter der Pille liegt,
+                     // in der Schriftfarbe fuer Akzentflaechen. Als Maske,
+                     // damit ein halb ueberfahrener Punkt waehrend des
+                     // Gleitens halb umgefaerbt ist.
+-                    dots(count: snapshot.desktops.count, active: active, tint: shellStyle.onAccent)
++                    dots(count: snapshot.desktops.count, active: active, labels: snapshot.labels, tint: shellStyle.onAccent)
+                         .mask(alignment: start) {
+                             Capsule()
+                                 .frame(width: Self.slot, height: Self.slot)
+@@ -65,17 +67,19 @@ struct SidebarSpaces: View {
+             .overlay(alignment: start) {
+                 BarAxisStack(spacing: Self.gap) {
+                     ForEach(0..<snapshot.desktops.count, id: \.self) { index in
++                        let name = snapshot.labels?[index] ?? "\(index + 1)"
+                         Color.clear
+                             .frame(width: Self.slot, height: Self.slot)
+                             .contentShape(.rect)
+-                            .onTapGesture { onSelect(index) }
+-                            .help("To Desktop \(index + 1)")
++                            .onTapGesture { onSelect(index, displayUUID) }
++                            .help("To Workspace \(name)")
+                     }
+                 }
+             }
+             .padding(flat ? .horizontal : .vertical, Self.gap)
+             .frame(width: flat ? nil : 32, height: flat ? 32 : nil)
+             .background(Color.primary.opacity(0.08), in: .capsule)
++            .overlay(Capsule().strokeBorder(Color.white.opacity(0.11), lineWidth: 0.75))
+             .animation(SidebarMotion.spatial, value: snapshot)
+             .accessibilityElement(children: .ignore)
+             .accessibilityLabel(Self.help(snapshot))
+@@ -83,11 +87,12 @@ struct SidebarSpaces: View {
+         }
+     }
+ 
+-    private func dots(count: Int, active: Int?, tint: Color?) -> some View {
++    private func dots(count: Int, active: Int?, labels: [String]?, tint: Color?) -> some View {
+         BarAxisStack(spacing: Self.gap) {
+             ForEach(0..<count, id: \.self) { index in
+                 let isActive = index == active
+-                SidebarSpaceDot(active: isActive, slot: Self.slot, number: style == .numbers ? index + 1 : nil)
++                let label = style == .numbers ? (labels?[index] ?? "\(index + 1)") : nil
++                SidebarSpaceDot(active: isActive, slot: Self.slot, label: label)
+                     // Inaktive gedaempft wie Caelestias outlineVariant; der
+                     // aktive voll (sichtbar nur, solange die Pille gleitet).
+                     // Ziffern etwas kraeftiger: duenne Striche verblassen
+@@ -102,20 +107,21 @@ struct SidebarSpaces: View {
+     }
+ 
+     private static func help(_ snapshot: SpaceSnapshot) -> String {
+-        guard let active = snapshot.activeIndex else { return "\(snapshot.desktops.count) Desktops" }
+-        return "Desktop \(active + 1) of \(snapshot.desktops.count)"
++        guard let active = snapshot.activeIndex else { return "\(snapshot.desktops.count) Workspaces" }
++        let name = snapshot.labels?[active] ?? "\(active + 1)"
++        return "Workspace \(name) (\(active + 1) of \(snapshot.desktops.count))"
+     }
+ }
+ 
+ private struct SidebarSpaceDot: View {
+     let active: Bool
+     let slot: CGFloat
+-    /// Gesetzt: Ziffer statt Punkt.
+-    var number: Int?
++    /// Gesetzt: Beschriftung statt Punkt.
++    var label: String?
+ 
+     var body: some View {
+-        if let number {
+-            Text("\(number)")
++        if let label {
++            Text(label)
+                 .font(.system(size: 12, weight: .bold, design: .rounded))
+                 .monospacedDigit()
+                 .frame(width: slot, height: slot)
+diff --git a/Sources/ApolloShell/SidebarRoot.swift b/Sources/ApolloShell/SidebarRoot.swift
+index 17b2b2e..bceb9b5 100644
+--- a/Sources/ApolloShell/SidebarRoot.swift
++++ b/Sources/ApolloShell/SidebarRoot.swift
+@@ -33,7 +33,7 @@ struct SidebarRoot: View {
+             let full = sizes[popout.shown] ?? CGSize(width: StatusPopoutContent.width(popout.shown), height: 200)
+             let open = popout.isOpen
+             let lead = edges.left
+-            let thick = Sidebar.width
++            let thick = edges.thickness
+             // Laenge entlang der Leiste und Platz quer dazu fuer das Popout.
+             let length = max(0, map.local.height - edges.bottom)
+             let room = max(0, map.local.width - lead - thick - 24)
+@@ -68,6 +68,7 @@ struct SidebarRoot: View {
+             }
+             .environment(\.barSide, side)
+             .environment(\.barNotch, flat ? edges.notch.map { ($0.lowerBound - bar.minX)...($0.upperBound - bar.minX) } : nil)
++            .environment(\.barDisplayUUID, edges.displayUUID)
+             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+             .animation(StatusPopoutMotion.spatial, value: size)
+             // Sichtbarer Teil der Beule ab der Innenkante der Leiste, quer
+diff --git a/Sources/ApolloShell/SidebarScreen.swift b/Sources/ApolloShell/SidebarScreen.swift
+index 23e6f63..bcf0e29 100644
+--- a/Sources/ApolloShell/SidebarScreen.swift
++++ b/Sources/ApolloShell/SidebarScreen.swift
+@@ -15,6 +15,7 @@ final class SidebarScreen {
+     private let edges = SidebarEdges()
+     /// Welcher Bildschirm das ist - wird bei jedem Umbau aufgefrischt.
+     private(set) var info: ScreenInfo
++    private var displayID: CGDirectDisplayID
+     private var frame: NSRect
+     private var visibleTop: CGFloat
+     private weak var screen: NSScreen?
+@@ -29,6 +30,7 @@ final class SidebarScreen {
+ 
+     init(screen: ShellScreen, settings: ShellSettingsStore, context: BarModuleContext) {
+         info = screen.info
++        displayID = screen.displayID
+         frame = screen.frame
+         visibleTop = screen.visibleFrame.maxY
+         self.screen = screen.screen
+@@ -52,6 +54,7 @@ final class SidebarScreen {
+         popout.hostWindow = panel
+         popout.lead = { [edges] in edges.left }
+         popout.side = { [edges] in edges.side }
++        popout.thickness = { [edges] in edges.thickness }
+         popout.setExpanded = { [weak self] in self?.setExpanded($0) }
+         popout.onOpen = { [weak self] in
+             guard let self else { return }
+@@ -73,6 +76,7 @@ final class SidebarScreen {
+     /// neuen Stelle.
+     func update(screen: ShellScreen) {
+         info = screen.info
++        displayID = screen.displayID
+         frame = screen.frame
+         visibleTop = screen.visibleFrame.maxY
+         self.screen = screen.screen
+@@ -187,7 +191,11 @@ final class SidebarScreen {
+         if edges.side != side { edges.side = side }
+         if edges.left != e.left { edges.left = e.left }
+         if edges.bottom != e.bottom { edges.bottom = e.bottom }
+-        let t = Sidebar.width
++        let notchHeight = over ? (screen?.safeAreaInsets.top ?? 0) : 0
++        let t = notchHeight > 0 ? notchHeight : Sidebar.width
++        if edges.thickness != t { edges.thickness = t }
++        let uuid = ShellScreens.uuid(of: displayID)?.uppercased()
++        if edges.displayUUID != uuid { edges.displayUUID = uuid }
+         let rect: NSRect
+         switch side {
+         case .left, .right:
+@@ -203,11 +211,11 @@ final class SidebarScreen {
+             strip = s
+         case .top:
+             let top = over ? frame.maxY : visibleTop
+-            let h = (expanded ? StatusPopout.expandedHeight(screen: frame.height) : t) + e.left
++            let h = (expanded ? StatusPopout.expandedHeight(screen: frame.height, barThickness: t) : t) + e.left
+             rect = NSRect(x: frame.minX, y: top + e.left - h, width: frame.width, height: h)
+             strip = NSRect(x: frame.minX, y: top - t, width: frame.width, height: t)
+         case .bottom:
+-            let h = (expanded ? StatusPopout.expandedHeight(screen: frame.height) : t) + e.left
++            let h = (expanded ? StatusPopout.expandedHeight(screen: frame.height, barThickness: t) : t) + e.left
+             rect = NSRect(x: frame.minX, y: frame.minY - e.left, width: frame.width, height: h)
+             strip = NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: t)
+         }
+@@ -233,6 +241,9 @@ final class SidebarEdges {
+     var notch: ClosedRange<CGFloat>?
+     /// Ueberstand am Ende der Leiste (senkrecht: unten, waagrecht: keiner).
+     var bottom: CGFloat = 0
++    /// Effektive Dicke dieser Leiste (mit Notch oben = safeAreaInsets.top).
++    var thickness: CGFloat = 44
++    var displayUUID: String?
+ }
+ 
+ /// Randloses Panel, das nie Fokus nimmt.
+diff --git a/Sources/ApolloShell/SpacesModel.swift b/Sources/ApolloShell/SpacesModel.swift
+index 690d3a8..d7de9e0 100644
+--- a/Sources/ApolloShell/SpacesModel.swift
++++ b/Sources/ApolloShell/SpacesModel.swift
+@@ -22,6 +22,8 @@ import os
+ final class SpacesModel {
+     /// `nil`: nicht lesbar - dann zeigt die Leiste keine Kapsel.
+     private(set) var snapshot: SpaceSnapshot?
++    private(set) var snapshotsByDisplay: [String: SpaceSnapshot] = [:]
++    private(set) var isRiftActive = false
+ 
+     /// Neue Spaces entstehen in Mission Control, dafuer gibt es keine
+     /// Meldung. Alle 5 s nachsehen kostet bei 0,16 ms praktisch nichts.
+@@ -32,14 +34,27 @@ final class SpacesModel {
+     private static let settleDelay: TimeInterval = 0.5
+ 
+     @ObservationIgnored private let reader: SpaceReader?
++    @ObservationIgnored private var rift: RiftWorkspaceBridge?
+     @ObservationIgnored private var timer: Timer?
++    @ObservationIgnored private var terminateObserver: NSObjectProtocol?
+     @ObservationIgnored private let log = Logger(category: "spaces")
+ 
+     init() {
+         reader = SpaceReader()
+         if reader == nil {
+             log.error("SkyLight-Funktionen fuer Spaces fehlen, Kapsel bleibt aus")
+-            return
++        }
++        if let bridge = RiftWorkspaceBridge(onUpdate: { [weak self] displays in
++            Task { @MainActor [weak self] in
++                self?.applyRift(displays)
++            }
++        }) {
++            rift = bridge
++            terminateObserver = NotificationCenter.default.addObserver(
++                forName: NSApplication.willTerminateNotification, object: nil, queue: nil
++            ) { _ in
++                bridge.stop()
++            }
+         }
+         refresh()
+         observeSystemChanges()
+@@ -57,15 +72,75 @@ final class SpacesModel {
+         self.snapshot = snapshot
+     }
+ 
+-    /// Klick auf den Punkt `index`: so viele Schreibtische weiter, wie er vom
+-    /// aktiven entfernt ist. Ohne bekannten aktiven (Vollbild) nichts.
+-    func switchTo(_ index: Int) {
++    deinit {
++        rift?.stop()
++    }
++
++    func stop() {
++        timer?.invalidate()
++        timer = nil
++        if let terminateObserver {
++            NotificationCenter.default.removeObserver(terminateObserver)
++            self.terminateObserver = nil
++        }
++        rift?.stop()
++    }
++
++    func snapshot(for displayUUID: String?) -> SpaceSnapshot? {
++        if isRiftActive {
++            if let key = displayUUID?.uppercased(), let match = snapshotsByDisplay[key] {
++                return match
++            }
++            if let main = Self.mainDisplayUUID()?.uppercased(), let match = snapshotsByDisplay[main] {
++                return match
++            }
++            return snapshotsByDisplay.values.first ?? snapshot
++        }
++        return snapshot
++    }
++
++    /// Klick auf den Punkt `index`: mit Rift direkt per rift-cli, sonst per Mission Control.
++    func switchTo(_ index: Int, displayUUID: String? = nil) {
++        if isRiftActive {
++            guard let ids = snapshot(for: displayUUID)?.switchIDs,
++                  index >= 0, index < ids.count
++            else { return }
++            let connected = Self.connectedDisplayUUIDs()
++            let targetDisplay = connected.count > 1 ? displayUUID : nil
++            rift?.switchWorkspace(index: ids[index], displayUUID: targetDisplay, displayUUIDs: connected)
++            return
++        }
+         guard let active = snapshot?.activeIndex else { return }
+         SpaceSwitcher.step(index - active)
+     }
+ 
++    private func applyRift(_ displays: [String: SpaceSnapshot]?) {
++        guard let displays, !displays.isEmpty else {
++            if isRiftActive {
++                isRiftActive = false
++                snapshotsByDisplay = [:]
++                refreshSkyLight()
++            }
++            return
++        }
++        isRiftActive = true
++        if snapshotsByDisplay != displays {
++            snapshotsByDisplay = displays
++        }
++        let main = Self.mainDisplayUUID()?.uppercased()
++        let primary = main.flatMap { displays[$0] } ?? displays.values.first
++        if snapshot != primary { snapshot = primary }
++    }
++
+     private func refresh() {
+-        guard let reader else { return }
++        if let rift {
++            rift.requestRefresh(displayUUIDs: Self.connectedDisplayUUIDs())
++        }
++        refreshSkyLight()
++    }
++
++    private func refreshSkyLight() {
++        guard !isRiftActive, let reader else { return }
+         let next = SpaceList.snapshot(displays: reader.displays(), mainDisplay: Self.mainDisplayUUID())
+         if next != snapshot { snapshot = next }
+     }
+@@ -77,6 +152,17 @@ final class SpacesModel {
+         ShellScreens.uuid(of: CGMainDisplayID())
+     }
+ 
++    private static func connectedDisplayUUIDs() -> [String] {
++        var seen: Set<String> = []
++        var result: [String] = []
++        for s in ShellScreens.current() {
++            if let uuid = ShellScreens.uuid(of: s.displayID)?.uppercased(), seen.insert(uuid).inserted {
++                result.append(uuid)
++            }
++        }
++        return result
++    }
++
+     /// Lebt so lange wie die Leiste und damit der Prozess; die Beobachter
+     /// halten das Modell nur schwach und werden nie entfernt.
+     private func observeSystemChanges() {
+@@ -154,3 +240,245 @@ struct SpaceReader {
+         return nil
+     }
+ }
++
++private final class RiftWorkspaceBridge: @unchecked Sendable {
++    private static let binaryPaths = ["/opt/homebrew/bin/rift-cli", "/usr/local/bin/rift-cli"]
++
++    private struct State: @unchecked Sendable {
++        var stopped = false
++        var queryRunning = false
++        var queryPending = false
++        var displayUUIDs: [String] = []
++        var subscriber: Process?
++        var subscriberOut: FileHandle?
++        var retryGeneration: UInt64 = 0
++        var retryScheduled = false
++        var activeProcs: [ObjectIdentifier: Process] = [:]
++    }
++
++    private let binaryURL: URL
++    private let queryQueue = DispatchQueue(label: "apolloshell.rift.workspaces.query", qos: .userInteractive)
++    private let switchQueue = DispatchQueue(label: "apolloshell.rift.workspaces.switch", qos: .userInteractive)
++    private let onUpdate: @Sendable ([String: SpaceSnapshot]?) -> Void
++    private let state = OSAllocatedUnfairLock(initialState: State())
++
++    init?(onUpdate: @escaping @Sendable ([String: SpaceSnapshot]?) -> Void) {
++        guard let path = Self.binaryPaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
++            return nil
++        }
++        binaryURL = URL(fileURLWithPath: path)
++        self.onUpdate = onUpdate
++    }
++
++    func requestRefresh(displayUUIDs: [String]? = nil) {
++        let shouldStart = state.withLock { s -> Bool in
++            guard !s.stopped else { return false }
++            if let displayUUIDs, !displayUUIDs.isEmpty { s.displayUUIDs = displayUUIDs }
++            s.queryPending = true
++            guard !s.queryRunning else { return false }
++            s.queryRunning = true
++            return true
++        }
++        guard shouldStart else { return }
++        queryQueue.async { [weak self] in
++            self?.drainQueries()
++        }
++    }
++
++    func switchWorkspace(index: Int, displayUUID: String?, displayUUIDs: [String]) {
++        switchQueue.async { [weak self] in
++            guard let self, !self.isStopped else { return }
++            if let displayUUID, !displayUUID.isEmpty {
++                guard self.runCommand(arguments: ["execute", "display", "focus", "--uuid", displayUUID]) != nil else {
++                    return
++                }
++            }
++            guard !self.isStopped else { return }
++            _ = self.runCommand(arguments: ["execute", "workspace", "switch", String(index)])
++            self.requestRefresh(displayUUIDs: displayUUIDs)
++        }
++    }
++
++    func stop() {
++        let cleanup: (FileHandle?, Process?, [Process]) = state.withLockUnchecked { s in
++            s.stopped = true
++            s.queryPending = false
++            s.retryScheduled = false
++            s.retryGeneration &+= 1
++            let out = s.subscriberOut
++            s.subscriberOut = nil
++            let sub = s.subscriber
++            s.subscriber = nil
++            let procs = Array(s.activeProcs.values)
++            s.activeProcs.removeAll()
++            return (out, sub, procs)
++        }
++        cleanup.0?.readabilityHandler = nil
++        if let sub = cleanup.1, sub.isRunning { sub.terminate() }
++        for proc in cleanup.2 where proc.isRunning { proc.terminate() }
++    }
++
++    private var isStopped: Bool {
++        state.withLock { $0.stopped }
++    }
++
++    private func drainQueries() {
++        while true {
++            let uuids = state.withLock { s -> [String]? in
++                guard !s.stopped, s.queryPending else {
++                    s.queryRunning = false
++                    return nil
++                }
++                s.queryPending = false
++                return s.displayUUIDs
++            }
++            guard let uuids else { return }
++            let result = runQuery(displayUUIDs: uuids)
++            guard !isStopped else {
++                state.withLock { $0.queryRunning = false }
++                return
++            }
++            onUpdate(result)
++            if result != nil {
++                ensureSubscriber()
++            } else {
++                stopSubscriberOnly()
++            }
++        }
++    }
++
++    private func runQuery(displayUUIDs: [String]) -> [String: SpaceSnapshot]? {
++        if displayUUIDs.count > 1 {
++            var merged: [String: SpaceSnapshot] = [:]
++            for uuid in displayUUIDs {
++                guard !isStopped else { return nil }
++                if let data = runCommand(arguments: ["query", "workspaces", "--display", uuid]),
++                   let parsed = RiftWorkspaces.parse(data: data) {
++                    merged.merge(parsed) { _, new in new }
++                }
++            }
++            if !merged.isEmpty { return merged }
++        }
++        guard let data = runCommand(arguments: ["query", "workspaces"]) else { return nil }
++        return RiftWorkspaces.parse(data: data)
++    }
++
++    private func runCommand(arguments: [String]) -> Data? {
++        let proc = Process()
++        let out = Pipe()
++        proc.executableURL = binaryURL
++        proc.arguments = arguments
++        proc.standardOutput = out
++        proc.standardError = FileHandle.nullDevice
++        let key = ObjectIdentifier(proc)
++        // Run under lock so stop() cannot race ahead of launch and miss terminating proc.
++        let started = state.withLockUnchecked { s -> Bool in
++            guard !s.stopped else { return false }
++            do {
++                try proc.run()
++            } catch {
++                return false
++            }
++            s.activeProcs[key] = proc
++            return true
++        }
++        guard started else { return nil }
++        defer {
++            state.withLockUnchecked { _ = $0.activeProcs.removeValue(forKey: key) }
++        }
++        let data = out.fileHandleForReading.readDataToEndOfFile()
++        proc.waitUntilExit()
++        guard proc.terminationStatus == 0 else { return nil }
++        return data
++    }
++
++    private func stopSubscriberOnly() {
++        let cleanup: (FileHandle?, Process?) = state.withLockUnchecked { s in
++            s.retryScheduled = false
++            s.retryGeneration &+= 1
++            let out = s.subscriberOut
++            s.subscriberOut = nil
++            let sub = s.subscriber
++            s.subscriber = nil
++            return (out, sub)
++        }
++        cleanup.0?.readabilityHandler = nil
++        if let sub = cleanup.1, sub.isRunning { sub.terminate() }
++    }
++
++    private func ensureSubscriber() {
++        let proc = Process()
++        let out = Pipe()
++        proc.executableURL = binaryURL
++        proc.arguments = ["subscribe", "mach", "*"]
++        proc.standardOutput = out
++        proc.standardError = FileHandle.nullDevice
++        let reader = out.fileHandleForReading
++
++        reader.readabilityHandler = { [weak self] handle in
++            let data = handle.availableData
++            if data.isEmpty {
++                handle.readabilityHandler = nil
++                return
++            }
++            guard let self, Self.shouldRefresh(for: data) else { return }
++            self.requestRefresh()
++        }
++        proc.terminationHandler = { [weak self] finished in
++            guard let self else { return }
++            let gen: UInt64? = self.state.withLockUnchecked { s in
++                guard s.subscriber === finished else { return nil }
++                s.subscriberOut?.readabilityHandler = nil
++                s.subscriberOut = nil
++                s.subscriber = nil
++                guard !s.stopped, !s.retryScheduled else { return nil }
++                s.retryScheduled = true
++                s.retryGeneration &+= 1
++                return s.retryGeneration
++            }
++            if let gen {
++                self.queryQueue.asyncAfter(deadline: .now() + 3) { [weak self] in
++                    guard let self else { return }
++                    let valid = self.state.withLock { s -> Bool in
++                        guard !s.stopped, s.retryScheduled, s.retryGeneration == gen else { return false }
++                        s.retryScheduled = false
++                        return true
++                    }
++                    if valid { self.requestRefresh() }
++                }
++            }
++        }
++
++        // Launch atomically under lock so stop() never misses an in-flight subscriber.
++        let started = state.withLockUnchecked { s -> Bool in
++            guard !s.stopped, s.subscriber == nil else { return false }
++            do {
++                try proc.run()
++            } catch {
++                return false
++            }
++            s.retryScheduled = false
++            s.retryGeneration &+= 1
++            s.subscriber = proc
++            s.subscriberOut = reader
++            return true
++        }
++        if !started {
++            reader.readabilityHandler = nil
++            proc.terminationHandler = nil
++        }
++    }
++
++    private static func shouldRefresh(for data: Data) -> Bool {
++        guard let text = String(data: data, encoding: .utf8) else { return true }
++        let lines = text.split(whereSeparator: \.isNewline)
++        guard !lines.isEmpty else { return false }
++        for line in lines {
++            if line.contains("window_title_changed") || line.contains("selection_changed") {
++                continue
++            }
++            return true
++        }
++        return false
++    }
++}
+diff --git a/Sources/ApolloShell/StatusPopout.swift b/Sources/ApolloShell/StatusPopout.swift
+index 519a226..afd45bf 100644
+--- a/Sources/ApolloShell/StatusPopout.swift
++++ b/Sources/ApolloShell/StatusPopout.swift
+@@ -31,6 +31,7 @@ final class StatusPopout {
+     weak var hostWindow: NSWindow?
+     var lead: () -> CGFloat = { 0 }
+     var side: () -> BarSide = { .left }
++    var thickness: () -> CGFloat = { Sidebar.width }
+     /// Leistenfenster verbreitern (`true`) oder wieder schmal machen.
+     var setExpanded: (Bool) -> Void = { _ in }
+     /// Dieses Popout geht gerade auf. Der Verwalter der Leisten schliesst
+@@ -46,8 +47,8 @@ final class StatusPopout {
+ 
+     /// Hoehe des Leistenfensters oben oder unten mit offenem Popout: Leiste
+     /// plus hoechstens 70 % des Bildschirms, darin scrollt ein hoeheres Popout.
+-    static func expandedHeight(screen: CGFloat) -> CGFloat {
+-        Sidebar.width + min(640, (screen * 0.7).rounded()) + 24
++    static func expandedHeight(screen: CGFloat, barThickness: CGFloat = Sidebar.width) -> CGFloat {
++        barThickness + min(640, (screen * 0.7).rounded()) + 24
+     }
+ 
+     /// Lage eines Symbols entlang der Leiste: senkrecht y, waagrecht x.
+@@ -141,7 +142,7 @@ final class StatusPopout {
+     /// ab links).
+     private func stagePoint(_ p: NSPoint) -> CGPoint? {
+         guard let f = hostWindow?.frame else { return nil }
+-        let inner = lead() + Sidebar.width
++        let inner = lead() + thickness()
+         switch side() {
+         case .left: return CGPoint(x: p.x - f.minX - inner, y: f.maxY - p.y)
+         case .right: return CGPoint(x: f.maxX - inner - p.x, y: f.maxY - p.y)
+diff --git a/Sources/ApolloShell/WindowGuard.swift b/Sources/ApolloShell/WindowGuard.swift
+index ac50595..7d2a5f6 100644
+--- a/Sources/ApolloShell/WindowGuard.swift
++++ b/Sources/ApolloShell/WindowGuard.swift
+@@ -126,12 +126,14 @@ final class WindowGuard {
+         return screens.map { screen in
+             // Oben unter der Menueleiste: der Streifen beginnt erst unter ihr.
+             let menu = side == .top && !overMenuBar ? screen.frame.maxY - screen.visibleFrame.maxY : 0
++            let notch = side == .top && overMenuBar ? screen.screen.safeAreaInsets.top : 0
++            let thickness = notch > 0 ? notch : barWidth
+             let f = WindowClamp.flipped(screen.frame, primaryHeight: primaryHeight)
+             return GuardScreen(
+                 key: screen.info.key,
+                 frame: f,
+                 area: CGRect(x: f.minX, y: f.minY + menu, width: f.width, height: f.height - menu),
+-                reservedWidth: enabled && barScreenKeys.contains(screen.info.key) ? barWidth : 0,
++                reservedWidth: enabled && barScreenKeys.contains(screen.info.key) ? thickness : 0,
+                 side: side
+             )
+         }
+diff --git a/Sources/ApolloShellCore/SpaceList.swift b/Sources/ApolloShellCore/SpaceList.swift
+index 11f94bd..b80478f 100644
+--- a/Sources/ApolloShellCore/SpaceList.swift
++++ b/Sources/ApolloShellCore/SpaceList.swift
+@@ -8,10 +8,44 @@ public struct SpaceSnapshot: Equatable, Sendable {
+     /// ein Vollbild-Space aktiv ist - dann ist die Leiste ohnehin weg
+     /// (WindowGuard blendet sie aus).
+     public var activeIndex: Int?
++    public var labels: [String]?
++    public var switchIDs: [Int]?
+ 
+-    public init(desktops: [UInt64], activeIndex: Int?) {
++    public init(desktops: [UInt64], activeIndex: Int?, labels: [String]? = nil, switchIDs: [Int]? = nil) {
+         self.desktops = desktops
+         self.activeIndex = activeIndex
++        self.labels = labels
++        self.switchIDs = switchIDs
++    }
++}
++
++public enum RiftWorkspaces {
++    private struct Entry: Decodable {
++        let display_uuid: String
++        let index: Int
++        let name: String
++        let is_active: Bool
++        let window_count: Int
++    }
++
++    public static func parse(data: Data) -> [String: SpaceSnapshot]? {
++        guard let entries = try? JSONDecoder().decode([Entry].self, from: data), !entries.isEmpty else {
++            return nil
++        }
++        let grouped = Dictionary(grouping: entries) { $0.display_uuid.uppercased() }
++        var result: [String: SpaceSnapshot] = [:]
++        for (uuid, list) in grouped {
++            let sorted = list.sorted { $0.index < $1.index }
++            let visible = sorted.filter { $0.is_active || $0.window_count > 0 }
++            let shown = visible.isEmpty ? sorted : visible
++            result[uuid] = SpaceSnapshot(
++                desktops: shown.map { UInt64(max(0, $0.index)) },
++                activeIndex: shown.firstIndex(where: \.is_active),
++                labels: shown.map(\.name),
++                switchIDs: shown.map(\.index)
++            )
++        }
++        return result.isEmpty ? nil : result
+     }
+ }
+ 

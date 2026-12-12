@@ -118,8 +118,6 @@ brew "jq-lsp"
 brew "openclaw/tap/peekaboo" # Локальный MCP для управления macOS
 brew "sesh"    
 brew "acsandmann/tap/rift"
-brew "switchaudio-osx" # Список и выбор аудиовыхода для панели звука Zebar
-brew "blueutil" # Bluetooth в баре Zebar
 brew "fastfetch"    
 brew "ffmpeg"    
 brew "pi-coding-agent"

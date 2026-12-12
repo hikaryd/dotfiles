@@ -1,0 +1,138 @@
+{
+  "appearance": {
+    "animations": true,
+    "barWidth": 32,
+    "glass": true,
+    "mode": "theme"
+  },
+  "appleDockHiding": {
+    "hideWhileRunning": false
+  },
+  "background": {
+    "clockCorner": "auto",
+    "clockDate": true,
+    "clockSize": 1,
+    "desktopClock": false
+  },
+  "bar": {
+    "keepWindowsClear": false,
+    "layout": [
+      {
+        "id": "dashboardButton",
+        "kind": "dashboardButton"
+      },
+      {
+        "id": "workspaces",
+        "kind": "workspaces",
+        "options": {
+          "style": "numbers"
+        }
+      },
+      {
+        "id": "mediaButton",
+        "kind": "mediaButton"
+      },
+      {
+        "id": "spacer",
+        "kind": "spacer"
+      },
+      {
+        "id": "weather",
+        "kind": "weather",
+        "options": {
+          "showTemperature": true
+        }
+      },
+      {
+        "id": "cpu",
+        "kind": "cpu",
+        "options": {
+          "style": "ring"
+        }
+      },
+      {
+        "id": "clock",
+        "kind": "clock",
+        "options": {
+          "showDate": true,
+          "showIcon": true,
+          "twelveHour": false
+        }
+      },
+      {
+        "id": "utilitiesButton",
+        "kind": "utilitiesButton"
+      },
+      {
+        "id": "statusIcons",
+        "kind": "statusIcons",
+        "options": {
+          "showBattery": true,
+          "showBluetooth": true,
+          "showSound": true,
+          "showWifi": true
+        }
+      },
+      {
+        "id": "power",
+        "kind": "power"
+      }
+    ],
+    "overMenuBar": true,
+    "screens": {
+      "mode": "all",
+      "screen": null
+    },
+    "side": "top"
+  },
+  "features": {
+    "bar": true,
+    "clipboardHistory": true,
+    "dashboard": true,
+    "dashboardHover": true,
+    "dockBadges": true,
+    "fileSearch": true,
+    "hideBarInFullscreen": true,
+    "inlineCalc": true,
+    "menuBarIcon": false,
+    "osd": true,
+    "popoutHover": true,
+    "replaceSystemOSD": true,
+    "timerSound": true,
+    "utilities": true,
+    "utilitiesHover": true,
+    "windowPreviews": true
+  },
+  "hotKeys": {
+    "dashboard": {
+      "keyCode": 2,
+      "modifiers": ["control", "option"]
+    },
+    "launcher": {
+      "keyCode": 49,
+      "modifiers": ["control", "option"]
+    },
+    "nexus": {
+      "keyCode": 43,
+      "modifiers": ["control", "option"]
+    },
+    "utilities": {
+      "keyCode": 32,
+      "modifiers": ["control", "option"]
+    }
+  },
+  "keepAwake": {
+    "lidClosed": true
+  },
+  "onboarding": {
+    "completed": true
+  },
+  "theme": {
+    "name": "VesperGlass"
+  },
+  "updates": {
+    "checkAutomatically": false,
+    "installAutomatically": false
+  },
+  "version": 1
+}

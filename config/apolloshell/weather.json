@@ -1,0 +1,11 @@
+{
+  "favorites" : [
+    {
+      "id" : "550E8400-E29B-41D4-A716-446655440001",
+      "latitude" : 55.7558,
+      "longitude" : 37.6173,
+      "name" : "Moscow"
+    }
+  ],
+  "selectedID" : "550E8400-E29B-41D4-A716-446655440001"
+}
