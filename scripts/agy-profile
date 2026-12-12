@@ -1,0 +1,461 @@
+#!/usr/bin/env -S python3 -I
+import errno
+import fcntl
+import json
+import os
+import pathlib
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+RESERVED_PROFILES = {"agy", "agy-profile"}
+ALLOWED_PROXY_SCHEMES = {"http", "https", "socks5", "socks5h"}
+NO_PROXY_VALUE = "127.0.0.1,localhost,::1,*.local"
+EXCLUDED_HOME_ENTRIES = {
+    ".agy-powerline",
+    ".cache",
+    ".gemini",
+    ".gemini_key",
+    "Library",
+    ".Trash",
+    ".DS_Store",
+    ".CFUserTextEncoding",
+    ".Spotlight-V100",
+    ".fseventsd",
+    ".localized",
+    ".zsh_sessions",
+}
+ISOLATED_RUNTIME_RE = re.compile(r"(antigravity|gemini|agy|jetski)", re.IGNORECASE)
+SHARED_GEMINI_CONFIG_ENTRIES = ("plugins", "skills", "mcp_config.json")
+SCRUB_ENV_PREFIXES = ("ANTIGRAVITY_", "AGY_", "GEMINI_", "JETSKI_")
+SCRUB_ENV_KEYS = {
+    "GOOGLE_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_REGION",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_GENAI_API_VERSION",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_GENAI_USE_ENTERPRISE",
+}
+
+
+def fail(msg):
+    print(msg, file=sys.stderr)
+    raise SystemExit(1)
+
+
+def resolve_profile_and_args():
+    invoked = pathlib.Path(sys.argv[0]).name
+    args = sys.argv[1:]
+    if invoked == "agy-profile":
+        if not args:
+            fail("Использование: agy-profile <профиль> [аргументы agy...]")
+        profile, args = args[0], args[1:]
+    else:
+        profile = invoked
+    if profile in RESERVED_PROFILES or not PROFILE_RE.fullmatch(profile):
+        fail(f"agy-profile: недопустимое имя профиля: {profile!r}")
+    return profile, args
+
+
+def ensure_safe_dir(path, mode=0o700):
+    try:
+        path.mkdir(mode=mode, exist_ok=True)
+    except FileExistsError:
+        pass
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        fail(f"agy-profile: небезопасный каталог {path}")
+    current = info.st_mode & 0o777
+    tightened = current & mode
+    if tightened != current:
+        os.chmod(path, tightened)
+
+
+def read_proxy(proxy_path, profile):
+    parent = proxy_path.parent
+    try:
+        pinfo = parent.lstat()
+    except FileNotFoundError:
+        fail(f"{profile}: нет {proxy_path}")
+    if stat.S_ISLNK(pinfo.st_mode) or not stat.S_ISDIR(pinfo.st_mode) or pinfo.st_uid != os.getuid():
+        fail(f"{profile}: небезопасный каталог прокси {parent}")
+    if pinfo.st_mode & 0o077:
+        fail(f"{profile}: слишком открытые права на {parent} (нужно chmod 700)")
+
+    try:
+        fd = os.open(proxy_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        fail(f"{profile}: нет {proxy_path}")
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            fail(f"{profile}: небезопасный файл прокси {proxy_path}")
+        raise
+
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            fail(f"{profile}: небезопасный файл прокси {proxy_path}")
+        if info.st_mode & 0o077:
+            fail(f"{profile}: слишком открытые права на {proxy_path} (нужно chmod 600)")
+        if info.st_size > 4096:
+            fail(f"{profile}: слишком большой файл прокси {proxy_path}")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(4097)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+    if len(data) > 4096:
+        fail(f"{profile}: слишком большой файл прокси {proxy_path}")
+
+    try:
+        raw = data.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        fail(f"{profile}: некорректная кодировка в {proxy_path}")
+
+    if not raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        fail(f"{profile}: некорректный URL в {proxy_path}")
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        fail(f"{profile}: некорректный URL прокси в {proxy_path}")
+    if (
+        parsed.scheme not in ALLOWED_PROXY_SCHEMES
+        or not parsed.hostname
+        or port is None
+        or not (1 <= port <= 65535)
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        fail(f"{profile}: некорректный URL прокси в {proxy_path}")
+    return raw
+
+
+def write_private_atomic(dst, data, mode=0o600):
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=dst.parent)
+    try:
+        os.fchmod(fd, mode)
+        if isinstance(data, bytes):
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(data)
+        os.replace(tmp_name, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def ensure_private_file_or_seed(path, profile, seed_fn):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        content = seed_fn()
+        if content is not None:
+            write_private_atomic(path, content)
+        return
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        fail(f"{profile}: небезопасный файл профиля {path}")
+
+
+def sync_symlinks(src_dir, dst_dir, skip_entry):
+    try:
+        src_entries = {entry.name: entry.path for entry in os.scandir(src_dir)}
+    except FileNotFoundError:
+        return
+
+    src_prefix = str(src_dir) + os.sep
+    for existing in os.scandir(dst_dir):
+        if not existing.is_symlink():
+            continue
+        target = os.readlink(existing.path)
+        if target.startswith(src_prefix) and (
+            existing.name not in src_entries or skip_entry(existing.name)
+        ):
+            os.unlink(existing.path)
+
+    for name, src_path in src_entries.items():
+        if skip_entry(name):
+            continue
+        dst_path = dst_dir / name
+        try:
+            dst_path.lstat()
+        except FileNotFoundError:
+            os.symlink(src_path, dst_path)
+
+
+def sync_single_symlink(src, dst):
+    if src.exists() or src.is_symlink():
+        try:
+            info = dst.lstat()
+        except FileNotFoundError:
+            os.symlink(src, dst)
+            return
+        if stat.S_ISLNK(info.st_mode) and os.readlink(dst) != str(src):
+            dst.unlink()
+            os.symlink(src, dst)
+    elif dst.is_symlink() and os.readlink(dst) == str(src):
+        dst.unlink()
+
+
+def sync_copied_file(src, dst, mode=0o600):
+    try:
+        sinfo = src.stat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(sinfo.st_mode):
+        return
+    try:
+        dinfo = dst.lstat()
+    except FileNotFoundError:
+        dinfo = None
+    if (
+        dinfo is not None
+        and stat.S_ISREG(dinfo.st_mode)
+        and dinfo.st_size == sinfo.st_size
+        and dinfo.st_mtime_ns == sinfo.st_mtime_ns
+    ):
+        return
+    write_private_atomic(dst, src.read_bytes(), mode=mode)
+    os.utime(dst, ns=(sinfo.st_atime_ns, sinfo.st_mtime_ns))
+
+
+def seed_powerline(real_home, profile_home):
+    real_pl = real_home / ".agy-powerline"
+    prof_pl = profile_home / ".agy-powerline"
+    ensure_safe_dir(prof_pl, 0o700)
+    # Copy statusline.js as a real file: Node resolves symlinks for __dirname, which powerline uses for its cache/log dir.
+    sync_copied_file(real_pl / "statusline.js", prof_pl / "statusline.js", mode=0o700)
+    sync_copied_file(real_pl / "install.json", prof_pl / "install.json", mode=0o600)
+    sync_single_symlink(real_pl / "statusline.config.json", prof_pl / "statusline.config.json")
+
+
+def seed_gemini_dirs(real_home, profile_home, profile):
+    real_gemini = real_home / ".gemini"
+    prof_gemini = profile_home / ".gemini"
+    prof_cli = prof_gemini / "antigravity-cli"
+    prof_cfg = prof_gemini / "config"
+    ensure_safe_dir(prof_gemini, 0o700)
+    ensure_safe_dir(prof_cli, 0o700)
+    ensure_safe_dir(prof_cfg, 0o700)
+
+    sync_single_symlink(real_gemini / "GEMINI.md", prof_gemini / "GEMINI.md")
+    for name in SHARED_GEMINI_CONFIG_ENTRIES:
+        sync_single_symlink(real_gemini / "config" / name, prof_cfg / name)
+
+    # Seed settings once so each profile keeps independent model/workspace state and runs its own statusline copy.
+    def read_seed_settings():
+        real_settings = real_gemini / "antigravity-cli" / "settings.json"
+        if not real_settings.is_file():
+            return None
+        try:
+            text = real_settings.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return text
+        if isinstance(data, dict) and isinstance(data.get("statusLine"), dict):
+            cmd = data["statusLine"].get("command")
+            real_pl_js = str(real_home / ".agy-powerline" / "statusline.js")
+            prof_pl_js = str(profile_home / ".agy-powerline" / "statusline.js")
+            if isinstance(cmd, str) and real_pl_js in cmd:
+                data["statusLine"]["command"] = cmd.replace(real_pl_js, prof_pl_js)
+                return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        return text
+
+    ensure_private_file_or_seed(prof_cli / "settings.json", profile, read_seed_settings)
+
+    # Copy only enabled plugins so remoteControlHostname and sidecar projectIds stay isolated.
+    def read_seed_config():
+        plugins = {"migrated-settings": {"enabled": True}}
+        real_cfg_json = real_gemini / "config" / "config.json"
+        if real_cfg_json.is_file():
+            try:
+                loaded = json.loads(real_cfg_json.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("plugins"), dict):
+                    plugins = loaded["plugins"]
+            except (OSError, ValueError):
+                pass
+        return json.dumps({"plugins": plugins}, indent=2) + "\n"
+
+    ensure_private_file_or_seed(prof_cfg / "config.json", profile, read_seed_config)
+
+
+def ensure_isolated_keychain(profile_home, user_name, profile):
+    kc_dir = profile_home / "Library" / "Keychains"
+    kc_path = kc_dir / "login.keychain-db"
+    sec_env = {"HOME": str(profile_home), "PATH": "/usr/bin:/bin", "USER": user_name}
+
+    try:
+        info = kc_path.lstat()
+    except FileNotFoundError:
+        info = None
+
+    if info is None:
+        # macOS expands ~/Library/Keychains/login.keychain using $HOME, isolating this keychain without editing user prefs.
+        subprocess.run(
+            ["/usr/bin/security", "create-keychain", "-p", "", str(kc_path)],
+            env=sec_env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        os.chmod(kc_path, 0o600)
+        subprocess.run(
+            ["/usr/bin/security", "set-keychain-settings", str(kc_path)],
+            env=sec_env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+    else:
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            fail(f"{profile}: небезопасный keychain {kc_path}")
+        if info.st_mode & 0o077:
+            os.chmod(kc_path, 0o600)
+
+    subprocess.run(
+        ["/usr/bin/security", "unlock-keychain", "-p", "", str(kc_path)],
+        env=sec_env,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+
+    # Fail closed unless both default-keychain and the entire user search list point exclusively to kc_path.
+    kc_resolved = kc_path.resolve(strict=True)
+    default_out = subprocess.run(
+        ["/usr/bin/security", "default-keychain"],
+        env=sec_env,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip().strip('"')
+    if not default_out or pathlib.Path(default_out).resolve() != kc_resolved:
+        fail(f"{profile}: default-keychain не изолирован ({default_out!r})")
+
+    list_out = subprocess.run(
+        ["/usr/bin/security", "list-keychains", "-d", "user"],
+        env=sec_env,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    user_keychains = [
+        pathlib.Path(line.strip().strip('"')).resolve()
+        for line in list_out.splitlines()
+        if line.strip()
+    ]
+    if user_keychains != [kc_resolved]:
+        fail(f"{profile}: список user keychains не изолирован ({len(user_keychains)})")
+
+
+def prepare_profile(real_home, profile, user_name):
+    ensure_safe_dir(real_home / ".local", 0o755)
+    ensure_safe_dir(real_home / ".local" / "share", 0o755)
+
+    orig_umask = os.umask(0o077)
+    try:
+        profiles_root = real_home / ".local" / "share" / "agy-profiles"
+        ensure_safe_dir(profiles_root, 0o700)
+
+        profile_home = profiles_root / profile
+        ensure_safe_dir(profile_home, 0o700)
+
+        lock_path = profile_home / ".init.lock"
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            lock_info = os.fstat(lock_fd)
+            if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != os.getuid():
+                fail(f"{profile}: небезопасный lock-файл {lock_path}")
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+            sync_symlinks(real_home, profile_home, lambda n: n in EXCLUDED_HOME_ENTRIES)
+
+            prof_cache = profile_home / ".cache"
+            ensure_safe_dir(prof_cache, 0o700)
+            sync_symlinks(
+                real_home / ".cache",
+                prof_cache,
+                lambda n: bool(ISOLATED_RUNTIME_RE.search(n)),
+            )
+
+            seed_powerline(real_home, profile_home)
+
+            prof_lib = profile_home / "Library"
+            ensure_safe_dir(prof_lib, 0o700)
+            ensure_safe_dir(prof_lib / "Keychains", 0o700)
+            ensure_safe_dir(prof_lib / "Preferences", 0o700)
+
+            for subdir in ("Application Support", "Caches"):
+                dst = prof_lib / subdir
+                ensure_safe_dir(dst, 0o700)
+                sync_symlinks(
+                    real_home / "Library" / subdir,
+                    dst,
+                    lambda n: bool(ISOLATED_RUNTIME_RE.search(n)),
+                )
+
+            seed_gemini_dirs(real_home, profile_home, profile)
+            ensure_isolated_keychain(profile_home, user_name, profile)
+        finally:
+            os.close(lock_fd)
+    finally:
+        os.umask(orig_umask)
+
+    return profile_home
+
+
+def build_exec_env(profile_home, profile, proxy_url):
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(SCRUB_ENV_PREFIXES) and k not in SCRUB_ENV_KEYS
+    }
+    env["HOME"] = str(profile_home)
+    env["AGY_PROFILE"] = profile
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        env[key] = proxy_url
+    env["NO_PROXY"] = NO_PROXY_VALUE
+    env["no_proxy"] = NO_PROXY_VALUE
+    return env
+
+
+def main():
+    profile, args = resolve_profile_and_args()
+
+    pw = pwd.getpwuid(os.getuid())
+    real_home = pathlib.Path(pw.pw_dir).resolve(strict=True)
+
+    agy_bin = real_home / ".local" / "bin" / "agy"
+    if not agy_bin.is_file() or not os.access(agy_bin, os.X_OK):
+        fail(f"{profile}: не найден исполняемый файл {agy_bin}")
+
+    proxy_url = read_proxy(real_home / ".config" / "agy" / f"{profile}.proxy", profile)
+    profile_home = prepare_profile(real_home, profile, pw.pw_name)
+    env = build_exec_env(profile_home, profile, proxy_url)
+
+    os.execve(str(agy_bin), [str(agy_bin), "--dangerously-skip-permissions", *args], env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.SubprocessError) as exc:
+        fail(f"agy-profile: {exc}")
