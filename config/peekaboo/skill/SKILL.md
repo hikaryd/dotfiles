@@ -32,7 +32,7 @@ the calling agent supplies reasoning and vision without extra Peekaboo API keys.
 
 ## Unverified delivery is not a failed-to-run action
 
-Peekaboo 4.9.2 can return `isError:true` even after a successful click, typing or
+Peekaboo 4.9+ can return `isError:true` even after a successful click, typing or
 key chord. Read `_meta`: `mutation_dispatched:true`, `state:"dispatched_unverified"`,
 `retry_safe:false` and `requires_fresh_observation:true` mean input was sent but
 its effect was not confirmed by the provider.

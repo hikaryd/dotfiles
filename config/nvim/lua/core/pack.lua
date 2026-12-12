@@ -3,20 +3,9 @@
 local M = {}
 
 local uv = vim.uv or vim.loop
-local data = vim.fn.stdpath("data")
-local pack_root = data .. "/site/pack/dots"
-local start_dir = pack_root .. "/start"
-local opt_dir = pack_root .. "/opt"
-
-local function ensure_dirs()
-	vim.fn.mkdir(start_dir, "p")
-	vim.fn.mkdir(opt_dir, "p")
-end
+local opt_dir = vim.fn.stdpath("data") .. "/site/pack/dots/opt"
 
 local function repo_name(spec)
-	if spec.name then
-		return spec.name
-	end
 	local src = spec[1] or ""
 	return ((src:match("([^/]+)$") or src):gsub("%.git$", ""))
 end
@@ -57,15 +46,12 @@ local function import_module(mod_path)
 	return specs
 end
 
-local function is_enabled(spec)
-	if spec.enabled == nil then
-		return true
+local function merge_spec(target, incoming)
+	for k, v in pairs(incoming) do
+		if k ~= "_dependency_names" and k ~= "_top_level" and k ~= "dependencies" then
+			target[k] = v
+		end
 	end
-	if type(spec.enabled) ~= "function" then
-		return spec.enabled
-	end
-	local ok, value = pcall(spec.enabled)
-	return ok and value
 end
 
 local function collect(raw_specs)
@@ -75,7 +61,7 @@ local function collect(raw_specs)
 			local spec = normalize(raw)
 			if spec.import then
 				visit(import_module(spec.import), true)
-			elseif spec[1] and is_enabled(spec) then
+			elseif spec[1] then
 				local name = repo_name(spec)
 				local current = by_name[name]
 				if not current then
@@ -85,12 +71,16 @@ local function collect(raw_specs)
 					by_name[name] = current
 					table.insert(specs, current)
 				elseif top_level then
+					merge_spec(current, spec)
 					current._top_level = true
 				end
 				for _, raw_dep in ipairs(spec.dependencies or {}) do
 					local dep = normalize(raw_dep)
-					if dep[1] and is_enabled(dep) then
-						table.insert(current._dependency_names, repo_name(dep))
+					if dep[1] then
+						local dep_name = repo_name(dep)
+						if not vim.tbl_contains(current._dependency_names, dep_name) then
+							table.insert(current._dependency_names, dep_name)
+						end
 						visit({ dep }, false)
 					end
 				end
@@ -101,23 +91,6 @@ local function collect(raw_specs)
 	return specs, by_name
 end
 
--- Старый менеджер складывал всё в start, из-за чего Neovim неизбежно грузил
--- каждый plugin/*.lua. Однократно переносим каталоги в opt без удаления данных.
-local function migrate_legacy_start_plugins()
-	for name, kind in vim.fs.dir(start_dir) do
-		if kind == "directory" then
-			local source = start_dir .. "/" .. name
-			local destination = plugin_path(name)
-			if not uv.fs_stat(destination) then
-				local ok, err = uv.fs_rename(source, destination)
-				if not ok then
-					vim.notify(("[pack] failed to migrate %s: %s"):format(name, err), vim.log.levels.WARN)
-				end
-			end
-		end
-	end
-end
-
 local function clone(spec)
 	local name = repo_name(spec)
 	local destination = plugin_path(name)
@@ -125,14 +98,12 @@ local function clone(spec)
 		return false
 	end
 	vim.notify("[pack] installing " .. name, vim.log.levels.INFO)
-	local output = vim.fn.system({
-		"git",
-		"clone",
-		"--filter=blob:none",
-		"--depth=1",
-		spec.url or ("https://github.com/" .. spec[1] .. ".git"),
-		destination,
-	})
+	local cmd = { "git", "clone", "--filter=blob:none", "--depth=1" }
+	if spec.branch then
+		vim.list_extend(cmd, { "-b", spec.branch })
+	end
+	vim.list_extend(cmd, { "https://github.com/" .. spec[1] .. ".git", destination })
+	local output = vim.fn.system(cmd)
 	if vim.v.shell_error ~= 0 then
 		vim.notify("[pack] failed to clone " .. name .. ": " .. output, vim.log.levels.ERROR)
 		return false
@@ -163,13 +134,6 @@ local function module_name(spec)
 end
 
 local function configure(spec)
-	if spec.cond ~= nil then
-		local ok = type(spec.cond) == "function" and spec.cond() or spec.cond
-		if not ok then
-			return
-		end
-	end
-	local config = spec.config or spec.on
 	local opts = spec.opts or {}
 	if type(opts) == "function" then
 		local defaults = {}
@@ -186,9 +150,9 @@ local function configure(spec)
 			})
 		end
 	end
-	if type(config) == "function" then
-		pcall(config, spec, opts)
-	elseif spec.opts ~= nil or config == true then
+	if type(spec.config) == "function" then
+		pcall(spec.config, spec, opts)
+	elseif spec.opts ~= nil or spec.config == true then
 		local ok, mod = pcall(require, module_name(spec))
 		if ok and type(mod.setup) == "function" then
 			pcall(mod.setup, opts)
@@ -200,7 +164,7 @@ local function is_lazy(spec)
 	if spec.lazy == false then
 		return false
 	end
-	return spec.event ~= nil or spec.ft ~= nil or spec.cmd ~= nil or spec.keys ~= nil or not spec._top_level
+	return spec.event ~= nil or spec.ft ~= nil or spec.cmd ~= nil or not spec._top_level
 end
 
 local function values(value)
@@ -211,8 +175,7 @@ local function values(value)
 end
 
 function M.setup(raw_specs)
-	ensure_dirs()
-	migrate_legacy_start_plugins()
+	vim.fn.mkdir(opt_dir, "p")
 
 	local specs, by_name = collect(raw_specs)
 	M._plugins, M._by_name, M._loaded = specs, by_name, {}
@@ -235,7 +198,7 @@ function M.setup(raw_specs)
 		end
 		vim.cmd("packadd " .. vim.fn.fnameescape(name))
 		if fresh[name] then
-			run_build(spec.build or spec.make, plugin_path(name))
+			run_build(spec.build, plugin_path(name))
 		end
 		configure(spec)
 	end
@@ -303,8 +266,9 @@ end
 function M.update()
 	local count = 0
 	for _, spec in ipairs(M._plugins or {}) do
-		if not spec.pin and uv.fs_stat(plugin_path(repo_name(spec))) then
-			vim.fn.system({ "git", "-C", plugin_path(repo_name(spec)), "pull", "--ff-only" })
+		local path = plugin_path(repo_name(spec))
+		if uv.fs_stat(path) then
+			vim.fn.system({ "git", "-C", path, "pull", "--ff-only" })
 			count = count + 1
 		end
 	end

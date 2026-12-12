@@ -38,12 +38,6 @@ readonly -a DOTBOT_ARGS
 
 cd "$BASEDIR"
 
-if [[ ! -d "$DOTBOT_DIR" ]]; then
-	echo "Настраивается dotbot..."
-	git submodule add https://github.com/anishathalye/dotbot "$DOTBOT_DIR"
-	git submodule update --init --recursive
-fi
-
 git submodule sync --quiet --recursive
 git submodule update --init --recursive
 

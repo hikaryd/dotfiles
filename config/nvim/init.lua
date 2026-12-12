@@ -10,7 +10,6 @@ end)
 -- Basic options
 vim.g.mapleader = " "
 vim.g.maplocalleader = "\\"
-vim.cmd("set modifiable")
 
 -- Enable bytecode cache (нативно в 0.10+)
 if vim.loader and vim.loader.enable then

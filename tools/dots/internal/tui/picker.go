@@ -45,36 +45,32 @@ func table(rows []string) []string {
 	return result
 }
 
-// Select возвращает исходные индексы. Метки только для показа и не становятся
-// командами; поиск и мультивыбор не меняют порядок данных.
-func Select(ctx context.Context, frame Frame, rows []string, query string, multi bool) ([]int, error) {
-	indexes, _, err := selectRows(ctx, frame, rows, query, multi, nil)
-	return indexes, err
+// Select возвращает исходный индекс выбранной строки. Метки только для показа
+// и не становятся командами.
+func Select(ctx context.Context, frame Frame, rows []string) (int, error) {
+	index, _, err := selectRow(ctx, frame, rows, nil)
+	return index, err
 }
 
-// SelectKey как Select для одиночного выбора, но additionally возвращает имя
-// нажатого действия ("enter" или одну из клавиш из actions) для текущей строки.
-func SelectKey(ctx context.Context, frame Frame, rows []string, query string, actions []string) (int, string, error) {
-	indexes, action, err := selectRows(ctx, frame, rows, query, false, actions)
-	if err != nil {
-		return -1, "", err
-	}
-	return indexes[0], action, nil
+// SelectKey как Select, но additionally возвращает имя нажатого действия
+// ("enter" или одну из клавиш из actions) для текущей строки.
+func SelectKey(ctx context.Context, frame Frame, rows []string, actions []string) (int, string, error) {
+	return selectRow(ctx, frame, rows, actions)
 }
 
-func selectRows(ctx context.Context, frame Frame, rows []string, query string, multi bool, actions []string) ([]int, string, error) {
+func selectRow(ctx context.Context, frame Frame, rows []string, actions []string) (int, string, error) {
 	actionSet := map[string]bool{}
 	for _, a := range actions {
 		actionSet[a] = true
 	}
 	terminal, err := Open()
 	if err != nil {
-		return nil, "", err
+		return -1, "", err
 	}
 	defer terminal.Close()
 	restore, err := Raw(terminal)
 	if err != nil {
-		return nil, "", err
+		return -1, "", err
 	}
 	defer restore()
 	closeScreen := Screen(terminal)
@@ -85,13 +81,12 @@ func selectRows(ctx context.Context, frame Frame, rows []string, query string, m
 	painter := NewPainter(terminal)
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
-	selected := map[int]bool{}
+	query := ""
 	cursor := 0
 	last := ""
 	display := table(rows)
 	customFooter := frame.Footer
 	introOffset := 0
-	initialSelection := true
 	searchOnly := map[int]bool{}
 	for _, index := range frame.SearchOnly {
 		searchOnly[index] = true
@@ -108,15 +103,6 @@ func selectRows(ctx context.Context, frame Frame, rows []string, query string, m
 			if matches(row, query) {
 				visible = append(visible, i)
 			}
-		}
-		if initialSelection {
-			for position, index := range visible {
-				if index == frame.InitialIndex {
-					cursor = position
-					break
-				}
-			}
-			initialSelection = false
 		}
 		cursor = max(0, min(cursor, len(visible)-1))
 		intro := runewidth.Wrap(CleanText(frame.Intro), max(1, width-1))
@@ -145,18 +131,8 @@ func selectRows(ctx context.Context, frame Frame, rows []string, query string, m
 		for pos := start; pos < end; pos++ {
 			index := visible[pos]
 			marker := "  "
-			if multi {
-				marker = "○ "
-				if selected[index] {
-					marker = "● "
-				}
-			}
 			if pos == cursor {
-				if multi {
-					marker = "› " + marker
-				} else {
-					marker = "› "
-				}
+				marker = "› "
 			}
 			row := marker + display[index]
 			if pos == cursor {
@@ -164,18 +140,9 @@ func selectRows(ctx context.Context, frame Frame, rows []string, query string, m
 			}
 			body.WriteString(row + "\n")
 		}
-		if frame.Action != "" {
-			body.WriteString("\n" + frame.Action + "\n")
-		}
 		footer := fmt.Sprintf("%d/%d rows · ↑↓ / Ctrl+N/P move · type to search · Enter select · Esc back", len(visible), total)
-		if multi {
-			footer = fmt.Sprintf("%d selected · Space/Tab toggle · Ctrl+A all · Enter apply · Esc back", len(selected))
-		}
 		if customFooter != "" {
 			footer = fmt.Sprintf("%d/%d · ", len(visible), total) + customFooter
-			if multi {
-				footer = fmt.Sprintf("Выбрано: %d · %d/%d · %s", len(selected), len(visible), total, customFooter)
-			}
 		}
 		frame.Width, frame.Height, frame.Color = width, height, ColorEnabled(terminal)
 		frame.Body = body.String()
@@ -189,21 +156,17 @@ func selectRows(ctx context.Context, frame Frame, rows []string, query string, m
 		case <-ticker.C:
 			continue
 		case <-ctx.Done():
-			return nil, "", ctx.Err()
+			return -1, "", ctx.Err()
 		case key, ok := <-keys:
 			if !ok {
-				return nil, "", ErrCanceled
+				return -1, "", ErrCanceled
 			}
 			if actionSet[key.Name] && len(visible) > 0 {
-				return []int{visible[cursor]}, key.Name, nil
+				return visible[cursor], key.Name, nil
 			}
 			switch key.Name {
-			case "ctrl-o":
-				if frame.Action != "" {
-					return nil, "", ErrAction
-				}
 			case "esc", "ctrl-c", "ctrl-d":
-				return nil, "", ErrCanceled
+				return -1, "", ErrCanceled
 			case "up":
 				cursor = max(0, cursor-1)
 			case "down":
@@ -234,60 +197,13 @@ func selectRows(ctx context.Context, frame Frame, rows []string, query string, m
 				query = ""
 				cursor = 0
 			case "text", "paste":
-				if key.Name == "text" && key.Text == " " && multi && len(visible) > 0 {
-					index := visible[cursor]
-					if selected[index] {
-						delete(selected, index)
-					} else {
-						selected[index] = true
-					}
-				} else {
-					query += Clean(key.Text)
-					cursor = 0
-				}
-			case "tab":
-				if multi && len(visible) > 0 {
-					index := visible[cursor]
-					if selected[index] {
-						delete(selected, index)
-					} else {
-						selected[index] = true
-					}
-					cursor = min(len(visible)-1, cursor+1)
-				}
-			case "ctrl-a":
-				if multi {
-					all := true
-					for _, index := range visible {
-						if !selected[index] {
-							all = false
-						}
-					}
-					for _, index := range visible {
-						if all {
-							delete(selected, index)
-						} else {
-							selected[index] = true
-						}
-					}
-				}
+				query += Clean(key.Text)
+				cursor = 0
 			case "enter":
-				if len(visible) == 0 && (!multi || len(selected) == 0) {
+				if len(visible) == 0 {
 					continue
 				}
-				if !multi {
-					return []int{visible[cursor]}, "enter", nil
-				}
-				if len(selected) == 0 {
-					selected[visible[cursor]] = true
-				}
-				result := []int{}
-				for i := range rows {
-					if selected[i] {
-						result = append(result, i)
-					}
-				}
-				return result, "enter", nil
+				return visible[cursor], "enter", nil
 			}
 		}
 	}
@@ -466,9 +382,9 @@ func Input(ctx context.Context, frame Frame, value string) (string, error) {
 	return input(ctx, frame, value, false)
 }
 
-// SecretInput не показывает значение, включая начальное и вставленное.
-func SecretInput(ctx context.Context, frame Frame, value string) (string, error) {
-	return input(ctx, frame, value, true)
+// SecretInput не показывает введённое и вставленное значение.
+func SecretInput(ctx context.Context, frame Frame) (string, error) {
+	return input(ctx, frame, "", true)
 }
 
 func input(ctx context.Context, frame Frame, value string, secret bool) (string, error) {
@@ -503,9 +419,6 @@ func input(ctx context.Context, frame Frame, value string, secret bool) (string,
 			intro = append(intro[:max(0, budget-1)], "… описание сокращено")
 		}
 		frame.Body = strings.Join(intro, "\n") + "\n\n" + Clean(frame.Prompt) + " › " + Clip(display, max(1, width-Width(frame.Prompt)-5)) + "█\n"
-		if frame.Action != "" {
-			frame.Body += "\n" + frame.Action + "\n"
-		}
 		if frame.Footer == "" {
 			frame.Footer = "Enter — продолжить · Ctrl+L — очистить · Esc — назад"
 		}
@@ -520,10 +433,6 @@ func input(ctx context.Context, frame Frame, value string, secret bool) (string,
 				return "", ErrCanceled
 			}
 			switch key.Name {
-			case "ctrl-o":
-				if frame.Action != "" {
-					return value, ErrAction
-				}
 			case "esc", "ctrl-c", "ctrl-d":
 				return "", ErrCanceled
 			case "enter":

@@ -1,9 +1,7 @@
 {
   "permissions": {
-    "allow": ["mcp__corp-safe"],
     "deny": ["mcp__peekaboo__agent", "mcp__peekaboo__analyze", "mcp__peekaboo__browser"]
   },
-  "disabledMcpjsonServers": ["corp-safe"],
   "model": "fable",
   "modelSettings": {
     "claude-opus-5-5": {
@@ -25,12 +23,6 @@
     "chisle@chisle": true
   },
   "extraKnownMarketplaces": {
-    "lot-map": {
-      "source": {
-        "source": "github",
-        "repo": "alexeyw/lot-map"
-      }
-    },
     "chisle": {
       "source": {
         "source": "github",

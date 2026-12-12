@@ -104,31 +104,18 @@ func diagnose(root, userHome string) ([]doctorCheck, error) {
 		}
 		add(status, "command:"+name, detail)
 	}
-	zshrc := filepath.Join(root, "config/zsh/.zshrc")
-	if isFile(zshrc) {
-		b, e := os.ReadFile(zshrc)
-		if e != nil {
-			return nil, e
-		}
-		content := string(b)
-		if strings.Contains(content, "alias deploy-dev=") {
-			m := regexp.MustCompile(`alias deploy-dev=['"]([^'"]+)['"]`).FindStringSubmatch(content)
-			if m != nil {
-				script := strings.Replace(m[1], "~/", userHome+"/", 1)
-				if isFile(script) {
-					add("OK", "alias:deploy-dev", "Script exists")
-				} else {
-					add("WARN", "alias:deploy-dev", "Alias references a missing script")
-				}
-			}
-		}
-		if strings.Contains(content, "alias nvim-bench=") {
+	commandsZsh := filepath.Join(root, "config/zsh/commands.zsh")
+	if isFile(commandsZsh) {
+		if b, e := os.ReadFile(commandsZsh); e == nil && strings.Contains(string(b), "alias nvim-bench=") {
 			if available("hyperfine") {
 				add("OK", "alias:nvim-bench", "hyperfine available")
 			} else {
 				add("WARN", "alias:nvim-bench", "Requires missing hyperfine")
 			}
 		}
+	}
+	zshrc := filepath.Join(root, "config/zsh/.zshrc")
+	if isFile(zshrc) {
 		if available("zsh") {
 			r, e := captureCommand(5*time.Second, maxBytes, "", envSet(os.Environ(), "ZDOTDIR=/dev/null"), "zsh", "-f", "-n", zshrc)
 			if e != nil {

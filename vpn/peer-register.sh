@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154  # Jc/Jmin/Jmax/S1/S2/H1..H4 приходят из awg_params.env
 # Реестр AWG-пиров (роутеров) на VPS. Выполняется НА VPS, вызывается install.sh
-# и uninstall.sh по SSH. Позволяет вешать несколько роутеров на один сервер:
+# по SSH (remove/list/rebuild — для ручного администрирования). Позволяет вешать несколько роутеров на один сервер:
 # у каждого — свой ключ и свой IP в туннельной подсети (peers/<имя>/{key,pub,ip}).
 #
 #   peer-register.sh register ИМЯ [ТЕКУЩИЙ_PUBKEY]   зарегистрировать/переиспользовать пир

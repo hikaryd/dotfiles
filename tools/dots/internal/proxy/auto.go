@@ -17,7 +17,6 @@ import (
 type selection struct {
 	PID     int       `json:"pid,omitempty"`
 	Version int       `json:"version"`
-	Servers string    `json:"servers"`
 	Server  string    `json:"server"`
 	Checked time.Time `json:"checked"`
 	measurement
@@ -317,7 +316,7 @@ func (c *controller) saveSelectionForPID(expectedPID int, keys []string, index i
 	if err := c.listenerOwned(pid); err != nil {
 		return errors.New("Could not certify proxy listener ownership.")
 	}
-	cached := selection{PID: pid, Version: 1, Servers: digest(keys), Server: keys[index], Checked: time.Now(), measurement: m}
+	cached := selection{PID: pid, Version: 1, Server: keys[index], Checked: time.Now(), measurement: m}
 	if err := writeJSON(c.path("selection.json"), cached); err != nil {
 		return errors.New("Could not save proxy selection cache.")
 	}

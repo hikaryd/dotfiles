@@ -39,7 +39,7 @@ for name in dots dots-nu ai_helper dots-vpn; do
   ln -sfn dots-tools "$build_dir/$name"
 done
 mkdir -p "$HOME/.local/bin"
-# Остальные псевдонимы ставит dotbot, здесь только служебные.
+# Обеспечиваем dots-tools и dots-vpn сразу после сборки; steps/terminal.yml регистрирует их же для dots doctor/uninstall.
 for name in dots-tools dots-vpn; do
   target="$HOME/.local/bin/$name"
   source="$build_dir/$name"

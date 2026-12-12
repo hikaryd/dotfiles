@@ -373,14 +373,10 @@ func routerSetup(ctx context.Context, out io.Writer) error {
 	transport.Proxy = nil
 	r := router{ctx, &http.Client{Timeout: 25 * time.Second, Jar: jar, Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}, "http://" + values["ROUTER_HOST"], values, out}
 	defer transport.CloseIdleConnections()
-	switch r.v("ACTION", "install") {
-	case "identify":
+	if r.v("ACTION", "install") == "identify" {
 		return r.identify()
-	case "install":
-		return r.install()
-	default:
-		return errors.New("неизвестный ACTION (install|identify)")
 	}
+	return r.install()
 }
 
 func unique(a []string) []string {

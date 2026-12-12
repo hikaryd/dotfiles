@@ -10,9 +10,11 @@ Claude Setup: macOS, Python 3.9+, Node.js 18+ и npm (в /opt/homebrew/bin,
   claude-setup install
   cd /путь/к/проекту && claude
 
-Полный ./install ставит guard без скачивания Claude; отдельно:
-./install -c steps/claude.yml. Shell подключает steps/terminal.yml, после
-установки откройте новую оболочку. make help печатает эту справку.
+Полный ./install ставит guard без скачивания Claude и применяет общие
+настройки/правила/скиллы через steps/claude-config.yml и steps/tools.yml;
+отдельно только guard: ./install -c steps/claude.yml. Shell подключает
+steps/terminal.yml, после установки откройте новую оболочку. make help
+печатает эту справку.
 
 Как работает:
   claude в zsh, Bash, sh и Nushell ведёт в ~/.local/bin/claude. Дочерние процессы
@@ -28,7 +30,8 @@ configure:
   Пример: https://user:password@192.0.2.10:8443 (IPv4, порт, без / в конце).
   В пароле: @ → %40, % → %25. HTTPS требует доверенный сертификат для IP,
   HTTP передаёт пароль открыто.
-  check проверяет только локальные файлы. install скачивает версию через guard.
+  check проверяет только локальные файлы. settings печатает путь к settings.json.
+  install скачивает версию через guard.
   Вход в аккаунт отдельно, автообновление выключено.
   UK задаётся окружением: TZ=Europe/London, LANG/LC_ALL=en_GB.UTF-8.
 
@@ -45,7 +48,7 @@ SSH (включая Git и ProxyJump) ходит напрямую на TCP 22, �
 Donut:
   Включите Local API, поставьте Wayfern 152+ через интерфейс.
   claude-browser configure   (токен вводится скрыто)
-  claude-browser prepare
+  claude-browser prepare     (синоним: claude-browser start)
   claude-browser status
   Профиль запускается кнопкой Play в Donut.
   При fingerprint:null prepare не подтверждает готовность, даже если UK
@@ -74,7 +77,7 @@ Donut:
   ~/.config/claude-guard/       пароль прокси, токен Donut, ID профиля
   ~/.local/share/claude-guard/  runtime, версии, входы, история, логи
   src/settings.example.json содержит только пустые значения и версию по умолчанию.
-  Личные навыки и инструкции Claude не импортируются.
+  Standalone install.sh личные навыки и инструкции из ~/.claude не импортирует.
 
 Ограничения:
   Это сетевой фильтр, а не изоляция: Claude имеет права пользователя на файлы.

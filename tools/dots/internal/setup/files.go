@@ -105,8 +105,6 @@ type change struct {
 	data          []byte
 	link          string
 	backup        string
-	mode          os.FileMode
-	follow        bool
 	backupPrivate bool
 	expect        bool
 	expected      []byte
@@ -135,12 +133,6 @@ func commit(changes []change) (err error) {
 		}
 	}()
 	for _, c := range changes {
-		if c.follow {
-			c.path, err = resolve(c.path)
-			if err != nil {
-				return err
-			}
-		}
 		parent, e := resolve(filepath.Dir(c.path))
 		if e != nil {
 			return e
@@ -182,7 +174,7 @@ func commit(changes []change) (err error) {
 				if c.expect && !bytes.Equal(s.prior, c.expected) {
 					return errors.New("configuration changed during installation")
 				}
-				if c.link == "" && bytes.Equal(s.prior, c.data) && (c.mode == 0 || c.mode == s.info.Mode().Perm()) {
+				if c.link == "" && bytes.Equal(s.prior, c.data) {
 					continue
 				}
 			} else if c.link == "" {
@@ -218,12 +210,9 @@ func commit(changes []change) (err error) {
 				return e
 			}
 		} else {
-			mode := c.mode
-			if mode == 0 {
-				mode = 0600
-				if s.info != nil {
-					mode = s.info.Mode().Perm()
-				}
+			mode := os.FileMode(0600)
+			if s.info != nil {
+				mode = s.info.Mode().Perm()
 			}
 			if e = f.Chmod(mode); e == nil {
 				_, e = f.Write(c.data)

@@ -41,9 +41,9 @@ func dispatch(root, name string, args []string) int {
 	case "dots-nu":
 		return desktop.Run(root, append([]string{"nu"}, args...))
 	case "ai_helper":
-		return agents.Run(root, append([]string{"ai"}, args...))
+		return agents.Run(append([]string{"ai"}, args...))
 	case "dots-vpn":
-		return runVPN(root, args)
+		return runVPN(args)
 	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Println("Использование: dots-tools desktop|setup|agents|proxy|palette|vpn|ui <команда> [аргументы]")
@@ -58,24 +58,24 @@ func dispatch(root, name string, args []string) int {
 	case "setup":
 		return setup.Run(root, args[1:])
 	case "agents":
-		return agents.Run(root, args[1:])
+		return agents.Run(args[1:])
 	case "proxy":
-		return proxy.Run(root, args[1:])
+		return proxy.Run(args[1:])
 	case "palette":
 		return palette.Run(root, args[1:])
 	case "vpn":
-		return runVPN(root, args[1:])
+		return runVPN(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "dots-tools: неизвестная группа %q\n", args[0])
 		return 2
 	}
 }
 
-func runVPN(root string, args []string) int {
+func runVPN(args []string) int {
 	if len(args) > 0 && (args[0] == "awg-params" || args[0] == "tuning-env") {
-		return bootstrap.RunVPNHelper(root, args)
+		return bootstrap.RunVPNHelper(args)
 	}
-	return vpn.Run(root, args)
+	return vpn.Run(args)
 }
 
 func main() {

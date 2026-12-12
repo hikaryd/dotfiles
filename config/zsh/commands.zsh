@@ -8,8 +8,8 @@ export EDITOR="nvim"
 export VISUAL="nvim"
 export BUN_INSTALL="$HOME/.bun"
 
-# Secrets, identities, service endpoints, and cluster coordinates stay outside
-# this repository. See config/zsh/private.example.zsh for the supported keys.
+# Secrets, identities, and service endpoints stay outside this repository.
+# See config/zsh/private.example.zsh for the supported keys.
 typeset -g DOTS_PRIVATE_ZSH="${DOTS_PRIVATE_ZSH:-${XDG_CONFIG_HOME:-$HOME/.config}/dots/private.zsh}"
 [[ -r "$DOTS_PRIVATE_ZSH" ]] && source "$DOTS_PRIVATE_ZSH"
 
@@ -22,7 +22,7 @@ path=(
   /opt/homebrew/bin
   /opt/homebrew/sbin
   /usr/local/bin
-  ${path:#"$HOME/.dual-graph"}
+  $path
   /Applications
 )
 
@@ -35,7 +35,6 @@ path=(
 fpath=(
   "$HOME/.bun"
   "$DOTS_ROOT/config/zsh/functions"
-  "$HOME/.config/zsh/functions"
   /opt/homebrew/share/zsh/site-functions
   /opt/homebrew/share/zsh/functions
   $fpath
@@ -66,7 +65,7 @@ alias bu='brew upgrade --cask --greedy'
 alias speedtest='networkquality'
 alias vs='source .venv/bin/activate'
 alias share_port='npx tunnelmole 8000'
-alias create_mr='"$DOTS_ROOT/scripts/ai_helper" --mode mr'
+alias create_mr='"$DOTS_ROOT/build/bin/ai_helper" --mode mr'
 alias nvim-bench='hyperfine "nvim --startuptime /tmp/startup.log +qall" --warmup 3 --runs 10'
 
 export FZF_DEFAULT_OPTS=" \

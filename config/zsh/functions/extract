@@ -13,20 +13,17 @@ if [[ ! -f "$file" ]]; then
   return 1
 fi
 
-case "${file:e:l}" in
-  tar)       tar xvf "$file" ;;
-  tgz)       tar xvzf "$file" ;;
-  tbz2)      tar xvjf "$file" ;;
-  txz)       tar xvJf "$file" ;;
-  bz2)       bunzip2 "$file" ;;
-  gz)        gunzip "$file" ;;
-  zip)       unzip "$file" ;;
-  rar)       unrar x "$file" ;;
-  7z)        7z x "$file" ;;
-  xz)        xz --decompress "$file" ;;
-  z)         uncompress "$file" ;;
-  tar.gz)    tar xvzf "$file" ;;
-  tar.bz2)   tar xvjf "$file" ;;
-  tar.xz)    tar xvJf "$file" ;;
-  *)         echo "Неподдерживаемое расширение: ${file:e}" ; return 1 ;;
+case "${file:l}" in
+  *.tar.gz|*.tgz)   tar xvzf "$file" ;;
+  *.tar.bz2|*.tbz2) tar xvjf "$file" ;;
+  *.tar.xz|*.txz)   tar xvJf "$file" ;;
+  *.tar)            tar xvf "$file" ;;
+  *.bz2)            bunzip2 "$file" ;;
+  *.gz)             gunzip "$file" ;;
+  *.zip)            unzip "$file" ;;
+  *.rar)            unrar x "$file" ;;
+  *.7z)             7z x "$file" ;;
+  *.xz)             xz --decompress "$file" ;;
+  *.z)              uncompress "$file" ;;
+  *)                echo "Неподдерживаемое расширение: ${file:e}" ; return 1 ;;
 esac

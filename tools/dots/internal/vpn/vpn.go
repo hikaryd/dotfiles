@@ -140,9 +140,8 @@ func (p *child) stop(wait time.Duration) {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 	})
 }
-func command(ctx context.Context, input string, name string, args ...string) ([]byte, int, error) {
+func command(ctx context.Context, name string, args ...string) ([]byte, int, error) {
 	cmd := exec.Command(name, args...)
-	cmd.Stdin = strings.NewReader(input)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	p, e := startChild(cmd)
@@ -167,7 +166,7 @@ func command(ctx context.Context, input string, name string, args ...string) ([]
 func safeCommand(ctx context.Context, name string, args ...string) (string, error) {
 	c, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	b, n, e := command(c, "", name, args...)
+	b, n, e := command(c, name, args...)
 	if e != nil {
 		return "", fmt.Errorf("Cannot execute %s", filepath.Base(name))
 	}
@@ -180,11 +179,11 @@ func safeCommand(ctx context.Context, name string, args ...string) (string, erro
 const help = `Использование: dots-vpn <команда>
   generate          собрать конфиг sing-box из VPN_ENV (/etc/sing-box/vpn.env) и подписки
   router-setup      настроить роутер; ACTION=install|identify
-  tcp-tuning        install|apply|cleanup|disable настройки TCP (нужен root)
+  tcp-tuning        install [--peer IPv4/32]|apply|cleanup|disable настройки TCP (нужен root)
   awg-params PATH   создать параметры AmneziaWG, если их ещё нет
   tuning-env [PATH] вывести переменные тюнинга из vpn.env`
 
-func Run(root string, args []string) int { return run(args, os.Stdout, os.Stderr) }
+func Run(args []string) int { return run(args, os.Stdout, os.Stderr) }
 func run(args []string, out, errout io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(errout, help)

@@ -5,9 +5,6 @@
        "profiles": [
               {
                      "complex_modifications": {
-                            "parameters": {
-                                   "basic.simultaneous_threshold_milliseconds": 20
-                            },
                             "rules": [
                                    {
                                           "description": "Caps Lock switches local RU/EN in Screen Sharing",

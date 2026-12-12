@@ -297,13 +297,13 @@ func selectLine(lines []string, title string) (int, error) {
 func selectFrame(lines []string, frame tui.Frame) (int, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	indexes, err := tui.Select(ctx, frame, lines, "", false)
+	index, err := tui.Select(ctx, frame, lines)
 	if errors.Is(err, tui.ErrCanceled) || errors.Is(err, context.Canceled) {
 		return -1, nil
 	}
 	if err != nil {
 		return -1, err
 	}
-	return indexes[0], nil
+	return index, nil
 }
 func isTerminal(file *os.File) bool { return tui.IsTerminal(file) }

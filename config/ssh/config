@@ -5,19 +5,9 @@ Include ~/.orbstack/ssh/config
 
 Include ~/dots/config/ssh/*.local.conf
 
-Host router
-    HostName 192.168.31.1
-    User root
-    IdentityFile ~/.ssh/router.pub
-    ForwardAgent no
-    IdentitiesOnly yes
-    HostKeyAlgorithms +ssh-rsa
-    PubkeyAcceptedAlgorithms +ssh-rsa
-
 Host *
     ForwardAgent no
     AddKeysToAgent yes
     ServerAliveInterval 5
     ServerAliveCountMax 10
     IdentityAgent "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
-    # IdentityAgent "~/.bitwarden-ssh-agent.sock"

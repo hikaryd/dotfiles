@@ -59,21 +59,18 @@ def fingerprint(url, direct_hosts=()):
     return hashlib.sha256(data).hexdigest()
 
 
-def parse_request(header, direct_hosts=None):
+def parse_request(header, direct_hosts):
     lines = header[:-4].split(b"\r\n")
-    if direct_hosts is not None:
-        first = re.fullmatch(rb"CONNECT ([!-~]+) HTTP/1\.[01]", lines[0]) if lines else None
-        if not first:
-            return None, {}
-        try:
-            candidate = validate_direct_hosts([first.group(1).decode("ascii")])[0]
-        except ValueError:
-            return None, {}
-        if candidate not in direct_hosts:
-            return None, {}
-    if not lines or not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+ [!-~]+ HTTP/1\.[01]", lines[0]):
-        raise ValueError("Invalid request")
-    method, target, version = lines[0].split(b" ")
+    first = re.fullmatch(rb"CONNECT ([!-~]+) HTTP/1\.[01]", lines[0]) if lines else None
+    if not first:
+        return None, {}
+    try:
+        host = validate_direct_hosts([first.group(1).decode("ascii")])[0]
+    except ValueError:
+        return None, {}
+    if host not in direct_hosts:
+        return None, {}
+    _, target, version = lines[0].split(b" ")
     fields = {}
     for line in lines[1:]:
         if not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\x09\x20-\x7e]*", line):
@@ -83,22 +80,8 @@ def parse_request(header, direct_hosts=None):
         if name in fields and name in (b"host", b"proxy-authorization", b"content-length", b"transfer-encoding"):
             raise ValueError("Invalid request")
         fields[name] = value.strip(b" \t")
-    if method != b"CONNECT":
-        return None, fields
-    match = re.fullmatch(rb"([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})", target)
-    if not match:
+    if not re.fullmatch(rb"([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):([0-9]{1,5})", target):
         raise ValueError("Invalid request")
-    if not 1 <= int(match.group(2)) <= 65535:
-        raise ValueError("Invalid request")
-    authority = match.group(1).decode("ascii")
-    if "." not in authority and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", authority):
-        return None, fields
-    try:
-        host = validate_direct_hosts([target.decode("ascii")])[0]
-    except ValueError:
-        return None, fields
-    if direct_hosts is not None and host not in direct_hosts:
-        return None, fields
     if ((version == b"HTTP/1.1" and b"host" not in fields)
             or (b"host" in fields and validate_direct_hosts([fields[b"host"].decode("ascii")])[0] != host) or b"transfer-encoding" in fields
             or fields.get(b"content-length", b"0") != b"0"):

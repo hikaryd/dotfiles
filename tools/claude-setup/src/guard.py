@@ -1,5 +1,4 @@
 """Experimental Seatbelt primitive. Not an audited production security boundary."""
-import argparse
 import errno
 import fcntl
 import ipaddress
@@ -32,7 +31,7 @@ def validate_proxy(url):
         if '%' in parsed.netloc.rsplit('@', 1)[-1] or parsed.netloc.count('@') > 1:
             raise ValueError('invalid authority')
         return parsed
-    except (ValueError, UnicodeError) as exc:
+    except (ValueError, UnicodeError):
         raise ValueError('proxy_url must be http(s)://[user:password@]NUMERIC_IPV4:PORT without a path') from None
 
 
@@ -42,13 +41,13 @@ def _quote(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def _directory(path, *, allow_broad=False):
+def _directory(path):
     path = os.path.abspath(os.fspath(path))
     real = os.path.realpath(path)
     if path != real or not os.path.isdir(real):
         raise ValueError('root must be an existing canonical directory: ' + path)
     forbidden = {'/', '/Users', os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), '/Applications', '/System', '/Library', '/usr', '/opt', '/private', '/private/var', '/private/tmp', '/var', '/tmp'}
-    if not allow_broad and real in forbidden:
+    if real in forbidden:
         raise ValueError('broad root forbidden: ' + path)
     return real
 
@@ -89,13 +88,11 @@ def close_extra_fds():
                     raise
 
 
-def make_profile(relay_port, write_roots, protected_paths, terminals=(), *, working_directory=None):
+def make_profile(relay_port, write_roots, protected_paths, terminals=()):
     """Permit TCP to localhost on relay_port. Both loopback families must be trusted."""
     if type(relay_port) is not int or not 1 <= relay_port <= 65535:
         raise ValueError('relay port must be an integer from 1 to 65535')
     roots = [_directory(p) for p in write_roots]
-    if working_directory is not None:
-        roots.append(_directory(working_directory, allow_broad=True))
     if not roots:
         raise ValueError('at least one write root is required')
     protected = []
@@ -174,29 +171,3 @@ def proxy_env(url, home, tmp):
             env[key] = os.environ[key]
     env.update({'HOME': home, 'TMPDIR': tmp, 'http_proxy': url, 'https_proxy': url, 'HTTP_PROXY': url, 'HTTPS_PROXY': url, 'ALL_PROXY': url, 'all_proxy': url})
     return env
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--proxy', required=True)
-    parser.add_argument('--home', required=True)
-    parser.add_argument('--tmp', required=True)
-    parser.add_argument('--write-root', action='append', default=[])
-    parser.add_argument('--protect', action='append', default=[])
-    parser.add_argument('command', nargs=argparse.REMAINDER)
-    args = parser.parse_args()
-    command = args.command[1:] if args.command[:1] == ['--'] else args.command
-    if not command:
-        parser.error('command required')
-    parsed = validate_proxy(args.proxy)
-    if parsed.scheme != 'http' or parsed.hostname != '127.0.0.1':
-        parser.error('proxy must be the trusted local IPv4 HTTP relay')
-    profile = make_profile(parsed.port, args.write_root + [args.home, args.tmp], args.protect, validate_stdio())
-    env = proxy_env(args.proxy, args.home, args.tmp)
-    argv = sandbox_argv(profile, command)
-    close_extra_fds()
-    os.execve(SANDBOX, argv, env)
-
-
-if __name__ == '__main__':
-    main()

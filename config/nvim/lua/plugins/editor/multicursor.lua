@@ -13,7 +13,7 @@ return {
       mc.lineAddCursor(-1)
     end)
     set({ 'n', 'x' }, '<down>', function()
-      mc.lineAddCurso(1)
+      mc.lineAddCursor(1)
     end)
     set({ 'n', 'x' }, '<leader><up>', function()
       mc.lineSkipCursor(-1)
@@ -40,9 +40,6 @@ return {
     set('n', '<c-leftmouse>', mc.handleMouse)
     set('n', '<c-leftdrag>', mc.handleMouseDrag)
     set('n', '<c-leftrelease>', mc.handleMouseRelease)
-
-    -- Disable and enable cursors.
-    -- set({ 'n', 'x' }, '<c-q>', mc.toggleCursor)
 
     -- Mappings defined in a keymap layer only apply when there are
     -- multiple cursors. This lets you have overlapping mappings.

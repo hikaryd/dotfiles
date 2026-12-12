@@ -144,7 +144,7 @@ func validateAndReplace(ctx context.Context, etc string, config object) error {
 	}
 	c, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, code, e := command(c, "", "sing-box", "check", "-c", tmp.Name())
+	_, code, e := command(c, "sing-box", "check", "-c", tmp.Name())
 	if e != nil || code != 0 {
 		return fmt.Errorf("CONFIG CHECK FAILED (exit %d) — keeping old config", code)
 	}

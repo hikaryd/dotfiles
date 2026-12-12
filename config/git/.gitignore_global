@@ -10,7 +10,7 @@ result-*
 .pre-commit-config.yaml
 requirements
 
-# Node lockfile (Python-only workflow — never committed)
+# Node lockfile (never committed globally)
 package-lock.json
 
 # OMC artifacts (session data, cache, project memory, state)

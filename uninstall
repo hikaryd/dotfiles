@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 #
-# Откат установки dotfiles — зеркало ./install.
+# Откат установки dotfiles — снимает симлинки и системные твики ./install.
 #
 # Что делает:
-#   · снимает симлинки из steps/*.yml
-#     (только те, что указывают в этот репозиторий);
-#   · скопированные конфиги и артефакты переносит в бэкап-каталог; смешанный
-#   · откатывает системные твики: git excludesFile, macOS defaults, шелл по
-#     умолчанию, запись в /etc/shells;
-#   · по флагу --packages дополнительно удаляет пакеты из Brewfile.
+#   · снимает симлинки из steps/*.yml (только те, что указывают в этот репозиторий);
+#   · переносит оставшийся каталог ~/.config/yazi (плагины ya pkg и state) в бэкап;
+#   · откатывает системные твики: macOS defaults, шелл по умолчанию, /etc/shells;
+#   · по флагу --packages дополнительно удаляет пакеты и tap'ы из Brewfile.
 #
 # Бэкап: ~/dots-uninstall-backup-<дата>/ + MANIFEST.txt со списком действий.
 set -uo pipefail
@@ -34,7 +32,7 @@ usage() {
 
 Симлинки берутся из steps/*.yml.
 Удаляются только ссылки, указывающие внутрь $BASEDIR.
-Скопированные файлы переезжают в бэкап: ~/dots-uninstall-backup-<дата>/
+Оставшиеся файлы ~/.config/yazi переезжают в бэкап: ~/dots-uninstall-backup-<дата>/
 EOF
 }
 
@@ -72,31 +70,13 @@ backup_move() {
   ok "в бэкап: $p"
 }
 
-# Копирует файл в бэкап, оставляя оригинал для выборочной очистки.
-backup_copy() {
-  local p=$1 rel
-  [[ -f $p ]] || return 0
-  rel=${p#"$HOME"/}
-  if [[ $DRY -eq 1 ]]; then dry "копия в бэкап: $p"; return 0; fi
-  mkdir -p "$BACKUP_DIR/$(dirname "$rel")"
-  (umask 077; cp "$p" "$BACKUP_DIR/$rel") \
-    || { warn "не удалось скопировать $p"; return 1; }
-  if ! chmod 600 "$BACKUP_DIR/$rel"; then
-    rm -f "$BACKUP_DIR/$rel"
-    warn "не удалось сделать бэкап приватным: $p"
-    return 1
-  fi
-  manifest "COPIED: $p -> \$BACKUP/$rel"
-  ok "копия в бэкап: $p"
-}
-
 cd "$BASEDIR" || die "не удалось перейти в $BASEDIR"
 
 # ─── план ────────────────────────────────────────────────────────────
 step "План отката (репозиторий: $BASEDIR)"
 printf '   · симлинки из steps/*.yml (только наши)\n'
-printf '   · TPM, yazi-плагины → бэкап\n'
-printf '   · git excludesFile, macOS defaults, шелл по умолчанию, /etc/shells\n'
+printf '   · yazi-плагины и state (~/.config/yazi) → бэкап\n'
+printf '   · macOS defaults, шелл по умолчанию, /etc/shells\n'
 if [[ $REMOVE_PACKAGES -eq 1 ]]; then
   warn "Пакеты из Brewfile будут УДАЛЕНЫ (--packages)"
 else
@@ -105,7 +85,7 @@ fi
 [[ $DRY -eq 1 ]] && dry "Режим --dry-run: изменений не будет"
 confirm "Продолжить?" || die "отменено"
 
-# ─── 2. симлинки из steps/*.yml ──────────────────────────────────────
+# ─── 1. симлинки из steps/*.yml ──────────────────────────────────────
 step "Симлинки"
 LINK_TARGETS=$("$NATIVE" setup managed-links "$BASEDIR")
 [[ -n $LINK_TARGETS ]] || die "не удалось получить список симлинков из steps/*.yml"
@@ -128,34 +108,22 @@ while IFS= read -r t; do
   fi
 done <<<"$LINK_TARGETS"
 
-# подчистить опустевшие каталоги (только пустые, только под ~/.config и ~/.tmux)
+# подчистить опустевшие каталоги (только пустые, только под ~/.config)
 if [[ $DRY -eq 0 ]]; then
   for d in "${REMOVED_DIRS[@]+"${REMOVED_DIRS[@]}"}"; do
-    while [[ ($d == "$HOME/.config/"* || $d == "$HOME/.tmux/"*) && -d $d ]]; do
+    while [[ $d == "$HOME/.config/"* && -d $d ]]; do
       rmdir "$d" 2>/dev/null || break
       d=$(dirname "$d")
     done
   done
 fi
 
-# ─── 3. плагины → бэкап ──────────────────────────────────────────────
-step "TPM и yazi-плагины"
-backup_move "$HOME/.tmux/plugins"
+# ─── 2. плагины Yazi → бэкап ─────────────────────────────────────────
+step "Плагины Yazi"
 # после снятия симлинков в ~/.config/yazi остаются плагины ya pkg и state
 backup_move "$HOME/.config/yazi"
 
-# ─── 4. системные твики ──────────────────────────────────────────────
-step "Git"
-EXCLUDES=$(git config --global core.excludesFile 2>/dev/null || true)
-if [[ $EXCLUDES == *dots/config/git* ]]; then
-  if [[ $DRY -eq 1 ]]; then dry "git config --global --unset core.excludesFile"; else
-    git config --global --unset core.excludesFile && ok "excludesFile снят" || warn "не удалось снять excludesFile"
-    manifest "GIT: unset core.excludesFile ($EXCLUDES)"
-  fi
-else
-  ok "excludesFile не наш ('$EXCLUDES') — не трогаю"
-fi
-
+# ─── 3. системные твики ──────────────────────────────────────────────
 step "Шелл по умолчанию"
 CURRENT_SHELL=$(dscl . -read "/Users/$USER" UserShell 2>/dev/null | awk '{print $2}')
 if [[ $CURRENT_SHELL == "/opt/homebrew/bin/zsh" ]]; then
@@ -179,16 +147,20 @@ fi
 
 step "macOS defaults"
 if [[ $DRY -eq 1 ]]; then
-  dry "defaults delete com.apple.spaces spans-displays; defaults delete com.apple.dock mru-spaces; killall Dock"
+  dry "defaults delete NSGlobalDomain {ApplePressAndHoldEnabled,KeyRepeat,InitialKeyRepeat}; com.apple.spaces spans-displays; com.apple.dock mru-spaces; com.abueammar.tinycast hotkey.togglePalette; killall Dock"
 else
+  defaults delete NSGlobalDomain ApplePressAndHoldEnabled 2>/dev/null || true
+  defaults delete NSGlobalDomain KeyRepeat 2>/dev/null || true
+  defaults delete NSGlobalDomain InitialKeyRepeat 2>/dev/null || true
   defaults delete com.apple.spaces spans-displays 2>/dev/null || true
   defaults delete com.apple.dock mru-spaces 2>/dev/null || true
+  defaults delete com.abueammar.tinycast hotkey.togglePalette 2>/dev/null || true
   killall Dock 2>/dev/null || true
-  ok "defaults возвращены к системным (spans-displays, mru-spaces)"
-  manifest "DEFAULTS: deleted com.apple.spaces spans-displays, com.apple.dock mru-spaces"
+  ok "defaults возвращены к системным"
+  manifest "DEFAULTS: deleted ApplePressAndHoldEnabled, KeyRepeat, InitialKeyRepeat, spans-displays, mru-spaces, tinycast hotkey"
 fi
 
-# ─── 5. пакеты Brewfile (опционально) ────────────────────────────────
+# ─── 4. пакеты Brewfile (опционально) ────────────────────────────────
 if [[ $REMOVE_PACKAGES -eq 1 ]]; then
   step "Пакеты Brewfile"
   if ! command -v brew >/dev/null 2>&1; then
@@ -196,7 +168,12 @@ if [[ $REMOVE_PACKAGES -eq 1 ]]; then
   else
     FORMULAE=$(brew bundle list --file="$BASEDIR/Brewfile" --formula 2>/dev/null || true)
     CASKS=$(brew bundle list --file="$BASEDIR/Brewfile" --cask 2>/dev/null || true)
-    TAPS=$(brew bundle list --file="$BASEDIR/Brewfile" --tap 2>/dev/null || true)
+    TAPS=$(
+      {
+        brew bundle list --file="$BASEDIR/Brewfile" --tap 2>/dev/null || true
+        printf '%s\n%s\n' "$FORMULAE" "$CASKS" | awk -F/ 'NF==3 {print $1 "/" $2}'
+      } | awk 'NF && !seen[$0]++'
+    )
     printf '   к удалению: %s formulae, %s casks\n' \
       "$(grep -c . <<<"$FORMULAE" || true)" "$(grep -c . <<<"$CASKS" || true)"
     if confirm "Удалить ВСЕ эти пакеты?"; then
@@ -242,8 +219,16 @@ fi
 cat <<EOF
 
    Оставлено как есть (удалять по желанию, вручную):
-   · rustup/cargo:   cargo uninstall xtop; rustup self uninstall   (~/.rustup, ~/.cargo)
-   · PyYAML:         pip3 uninstall pyyaml --break-system-packages
+   · LaunchAgents:   ~/Library/LaunchAgents/local.dots.*.plist (выгрузить через launchctl bootout)
+   · собранные .app: ~/Applications/ApolloShell.app, /Applications/{Dimmer,DenoiseWatch}.app,
+                     ~/Library/Application Support/ApolloShell/
+   · настройки:      defaults delete com.vorssaint.utils
+   · Go runtime:     ~/.local/share/dots/bin/dots-tools
+   · Claude:         ~/.local/share/claude-guard, ~/.config/claude-guard, ~/.local/bin/{claude,claude-setup,claude-browser,cs}, ~/.claude/settings.json
+   · Antigravity:    ~/.local/bin/agy, ~/.gemini/config/plugins/dots, ~/.local/share/serena, ~/.agy-powerline, ~/.local/share/agy-profiles
+   · навыки и MCP:   ~/.agents/skills/, npm uninstall -g @dzhng/jevgrep, docker image sharp-search
+   · Zathura / Bat:  Cellar-ссылка libpdf-poppler.dylib, ~/.cache/bat
+   · rustup/cargo:   cargo uninstall xtop; rustup self uninstall (~/.rustup, ~/.cargo)
    · Homebrew сам:   /opt/homebrew (см. официальный uninstall-скрипт brew)
    · сгенерированные palette-конфиги внутри репозитория
 EOF

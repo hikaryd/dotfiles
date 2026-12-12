@@ -13,7 +13,7 @@ import (
 )
 
 // Пути берутся от вызывающего, а не от корня репозитория.
-func RunVPNHelper(_ string, args []string) int {
+func RunVPNHelper(args []string) int {
 	usage := func() int {
 		fmt.Fprintln(os.Stderr, "Использование: dots-tools vpn {awg-params PATH|tuning-env [PATH]}")
 		return 2
@@ -164,7 +164,7 @@ func vpnTuningEnv(path string) (string, error) {
 		return "", errors.New("VPN tuning environment must be UTF-8")
 	}
 	conf := make(map[string]string)
-	// Как load_conf: любые переводы строк, пробелы и снятие кавычек по порядку.
+	// Как vpn.loadConf: переводы строк, пробелы и снятие кавычек по порядку.
 	// export, комментарии после значения, экранирование и shell-выражения не разбираем.
 	lines := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n")
 	for _, line := range strings.Split(lines, "\n") {

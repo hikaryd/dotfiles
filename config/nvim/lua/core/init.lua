@@ -6,9 +6,9 @@ function M.setup()
 	require("core.mappings")
 
 	-- Setup autocmds if they exist
-	local ok, _ = pcall(require, "core.autocmds")
+	local ok, autocmds = pcall(require, "core.autocmds")
 	if ok then
-		require("core.autocmds").setup()
+		autocmds.setup()
 	end
 end
 

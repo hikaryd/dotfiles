@@ -50,33 +50,6 @@ var tmuxLines = []lineRule{
 	{"display-panes-active-colour", "[[.common.accent]]"},
 }
 
-var gitkLines = []lineRule{
-	{"uicolor", "[[.editor.panel]]"},
-	{"bgcolor", "[[.editor.bg]]"},
-	{"fgcolor", "[[.editor.fg]]"},
-	{"uifgcolor", "[[.editor.fg]]"},
-	{"uifgdisabledcolor", "[[.syntax.comment]]"},
-	{"colors", `{"[[.syntax.string]]" "[[.common.info]]" "[[.common.accent]]" "[[.common.hint]]" "[[.common.error]]" "[[.terminal.green]]" "[[.terminal.cyan]]"}`},
-	{"diffcolors", `{"[[.vcs.removed]]" "[[.vcs.added]]" "[[.common.accent]]"}`},
-	{"mergecolors", `{"[[.terminal.red]]" "[[.terminal.blue]]" "[[.terminal.bright_cyan]]" "[[.terminal.yellow]]" "[[.terminal.magenta]]" "[[.terminal.cyan]]" "[[.terminal.green]]" "[[.terminal.bright_yellow]]" "[[.terminal.bright_blue]]" "[[.terminal.bright_magenta]]" "[[.terminal.bright_red]]" "[[.terminal.bright_green]]" "[[.terminal.blue]]" "[[.terminal.bright_cyan]]" "[[.terminal.magenta]]" "[[.terminal.yellow]]"}`},
-	{"markbgcolor", "[[.ui.line]]"},
-	{"selectbgcolor", "[[.ui.selection]]"},
-	{"foundbgcolor", "[[.common.accent]]"},
-	{"currentsearchhitbgcolor", "[[.terminal.bright_yellow]]"},
-	{"headbgcolor", "[[.vcs.added]]"},
-	{"remotebgcolor", "[[.terminal.bright_yellow]]"},
-	{"tagbgcolor", "[[.common.accent]]"},
-	{"filesepbgcolor", "[[.ui.border]]"},
-	{"filesepfgcolor", "[[.editor.fg]]"},
-	{"linehoverbgcolor", "[[.common.accent]]"},
-	{"mainheadcirclecolor", "[[.common.accent]]"},
-	{"workingfilescirclecolor", "[[.vcs.removed]]"},
-	{"indexcirclecolor", "[[.vcs.added]]"},
-	{"circlecolors", `{"[[.editor.fg]]" "[[.syntax.keyword]]" "[[.syntax.comment]]" "[[.syntax.keyword]]" "[[.syntax.keyword]]"}`},
-	{"linkfgcolor", "[[.common.accent]]"},
-	{"diffbgcolors", `{"[[.ui.line]]" "[[.editor.panel]]"}`},
-}
-
 func expand(value string, ctx map[string]any) (string, error) {
 	t, err := template.New("line").Delims("[[", "]]").Option("missingkey=error").Parse(value)
 	if err != nil {

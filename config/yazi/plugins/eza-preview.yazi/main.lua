@@ -42,13 +42,13 @@ function M:peek(job)
 
 	child:start_kill()
 	if job.skip > 0 and i < job.skip + limit then
-		ya.mgr_emit("peek", {
-			tostring(math.max(0, i - limit)),
+		ya.emit("peek", {
+			math.max(0, i - limit),
 			only_if = job.file.url,
 			upper_bound = true,
 		})
 	else
-		ya.preview_widgets(job, { ui.Text.parse(lines):area(job.area) })
+		ya.preview_widget(job, ui.Text.parse(lines):area(job.area))
 	end
 end
 
@@ -57,7 +57,7 @@ function M:seek(job)
 	if not h or h.url ~= job.file.url then
 		return
 	end
-	ya.mgr_emit("peek", {
+	ya.emit("peek", {
 		math.max(0, cx.active.preview.skip + job.units),
 		only_if = job.file.url,
 	})

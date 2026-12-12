@@ -228,7 +228,7 @@ func (c *controller) config(s object) (object, error) {
 		"routing":  object{"rules": rules},
 		"outbounds": []any{
 			object{"protocol": "vless", "settings": object{"vnext": []any{object{"address": s["address"], "port": port, "users": []any{user}}}}, "streamSettings": streamSettings(s), "tag": "proxy"},
-			object{"protocol": "freedom", "tag": "direct"}, object{"protocol": "blackhole", "tag": "block"},
+			object{"protocol": "freedom", "tag": "direct"},
 		},
 	}, nil
 }
@@ -378,11 +378,11 @@ func (c *controller) selectAndStart() error {
 		for i, server := range servers {
 			rows[i] = fmt.Sprintf("%s\t%s\t%s\t%s\t%s", tui.Clean(value(server, "name", "")), tui.Clean(value(server, "address", "")), tui.Clean(value(server, "port", "")), tui.Clean(value(server, "type", "")), tui.Clean(value(server, "security", "")))
 		}
-		selected, err := tui.Select(c.ctx, tui.Frame{Brand: "dots proxy", Title: "Выбор сервера", Mode: "LOCAL CONFIG", Tone: tui.Yellow}, rows, "", false)
+		selected, err := tui.Select(c.ctx, tui.Frame{Brand: "dots proxy", Title: "Выбор сервера", Mode: "LOCAL CONFIG", Tone: tui.Yellow}, rows)
 		if err != nil {
 			return err
 		}
-		return c.start(servers[selected[0]])
+		return c.start(servers[selected])
 	}
 	c.display(servers)
 	fmt.Fprintf(c.out, "\nSelect server (1-%d):\n", len(servers))

@@ -26,6 +26,10 @@
       stderr: true
     - description: "Батарея и звук в Vorssaint"
       command: scripts/vorssaint-defaults.sh
+    - description: "FFWD как дефолтный аудио/видеоплеер"
+      command: scripts/ffwd-defaults.sh
+      stdout: true
+      stderr: true
     - description: "Dimmer.app: затемнение белого экрана в темноте"
       command: scripts/dimmer-app.sh
       stdout: true

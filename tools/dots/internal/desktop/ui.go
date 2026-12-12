@@ -106,7 +106,7 @@ const helpText = `
   dots menu                  поиск действий
   dots sessions open         живые сессии и проекты (Ctrl+R переименовать, Ctrl+X закрыть)
   dots sessions open NAME    открыть или создать сессию проекта
-  dots sessions open --all   ещё tmux, сохранённые и история каталогов
+  dots sessions open --all   все проекты, сохранённые sesh и история zoxide
   dots sessions save|restore сохранить или восстановить раскладку сессий tmux
   dots projects open         проекты и worktree
   dots projects list         список проектов; --json для скриптов
@@ -142,5 +142,5 @@ const helpText = `
   tmux (prefix Ctrl+A): O меню, P проекты, T сессии, F refs, Y clipboard, V status
 
 Приватность
-  presentation скрывает контекст в меню, prompt и status. Clipboard и
-  scrollback остаются видны. Открытые проекты и сессии не перезапускаются.`
+  presentation скрывает контекст в меню, prompt, tmux statusbar, nvim и notify. Clipboard,
+  scrollback и dots status остаются видны. Открытые проекты и сессии не перезапускаются.`

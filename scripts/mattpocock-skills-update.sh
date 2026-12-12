@@ -132,19 +132,16 @@ def parse_install_results(raw_stdout, agents_skills):
     return sorted(set(installed))
 
 
-def skills_present(names, agents_skills, claude_profile, gemini_dir, agy_plugin_skills):
+def skills_present(names, agents_skills, claude_profile):
     if not names:
         return False
     check_claude = claude_profile.is_dir() and not claude_profile.is_symlink()
-    check_agy = gemini_dir.is_dir() and not gemini_dir.is_symlink()
     for name in names:
         if not is_safe_name(name):
             return False
         if not (agents_skills / name / "SKILL.md").is_file():
             return False
         if check_claude and not (claude_profile / "skills" / name / "SKILL.md").is_file():
-            return False
-        if check_agy and not (agy_plugin_skills / name / "SKILL.md").is_file():
             return False
     return True
 
@@ -154,9 +151,8 @@ def main():
     script_path = pathlib.Path(os.environ["MATTPOCOCK_UPDATE_SCRIPT"]).resolve(strict=True)
     repo = script_path.parent.parent
     claude_script = repo / "scripts/claude-config.sh"
-    agy_script = repo / "scripts/agy-setup.sh"
-    if not claude_script.is_file() or not agy_script.is_file():
-        raise RuntimeError(f"Sync scripts not found under {repo}")
+    if not claude_script.is_file():
+        raise RuntimeError(f"Sync script not found under {repo}")
 
     home = pathlib.Path.home().resolve(strict=True)
     state_dir = home / ".local/state/dots"
@@ -180,11 +176,9 @@ def main():
 
         agents_skills = home / ".agents/skills"
         claude_profile = home / ".local/share/claude-guard/home/.claude"
-        gemini_dir = home / ".gemini"
-        agy_plugin_skills = gemini_dir / "config/plugins/migrated-settings/skills"
 
         remote_sha = fetch_remote_head()
-        if not force and state.get("commit") == remote_sha and skills_present(prev_skills, agents_skills, claude_profile, gemini_dir, agy_plugin_skills):
+        if not force and state.get("commit") == remote_sha and skills_present(prev_skills, agents_skills, claude_profile):
             if sys.stdout.isatty():
                 print(f"mattpocock-skills: уже актуально ({remote_sha[:7]}, {len(prev_skills)} скиллов)")
             return
@@ -237,18 +231,6 @@ def main():
             if res.returncode != 0:
                 detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
                 raise RuntimeError(f"claude-config.sh failed: {detail}")
-
-        if gemini_dir.is_dir() and not gemini_dir.is_symlink():
-            res = subprocess.run(
-                ["/bin/bash", str(agy_script)],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            if res.returncode != 0:
-                detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
-                raise RuntimeError(f"agy-setup.sh failed: {detail}")
 
         write_private_json(state_path, {"commit": remote_sha, "skills": current_skills})
         extra = f", удалено: {len(removed)}" if removed else ""

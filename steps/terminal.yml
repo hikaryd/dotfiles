@@ -8,7 +8,7 @@
       create: true
       force: false
     ~/.local/bin/dots:
-      path: scripts/dots
+      path: build/bin/dots
       create: true
       force: true
     ~/.local/bin/pi-local:
@@ -70,7 +70,7 @@
       path: config/shell/claude-guard.sh
       create: true
       force: true
-    # Собранные утилиты; секреты лежат в ~/.config/xray-pi/.
+    # Собранные Go-утилиты (секреты: ~/.config/xray-pi/, ~/.config/dots/beatapi-proxy/, VPN_ENV).
     ~/.local/bin/dots-tools:
       path: build/bin/dots-tools
       create: true
@@ -87,14 +87,6 @@
     # Git
     ~/.gitconfig:
       path: config/git/.gitconfig
-      create: true
-      force: true
-    ~/.gitignore_global:
-      path: config/git/.gitignore_global
-      create: true
-      force: true
-    ~/.config/git/gitk:
-      path: config/git/gitk
       create: true
       force: true
     ~/.config/git/hooks/prepare-commit-msg:
@@ -118,7 +110,7 @@
       force: true
     # Nushell
     ~/.local/bin/dots-nu:
-      path: scripts/dots-nu
+      path: build/bin/dots-nu
       create: true
       force: true
     ~/.local/bin/dots-zsh:
@@ -175,10 +167,6 @@
       description: Git hook исполняемый
       stdout: false
       stderr: false
-    - command: git config --global core.excludesFile '~/dots/config/git/.gitignore_global'
-      description: Глобальный excludesFile для git
-      stdout: true
-      stderr: true
     - command: |
         if ! grep -q "/opt/homebrew/bin/zsh" /etc/shells 2>/dev/null; then
           echo "Adding Homebrew zsh to /etc/shells..."

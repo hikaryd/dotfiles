@@ -28,7 +28,7 @@ const help = `Использование: dots-tools proxy beatapi <команд
   key [--stdin]             сменить ключ BeatAPI
   openrouter-key [--stdin]  сменить ключ OpenRouter
   status                    проверка конфигурации и сервиса, без запросов к модели
-  doctor                    один запрос к Jev (до 15 с), тратит баланс
+  doctor [--if-connected]   один запрос к Jev (до 15 с), тратит баланс
   restart                   перезапустить LaunchAgent
   stop                      удалить LaunchAgent; ключ и jg остаются
   serve [--config ПУТЬ]     запустить API в foreground
@@ -233,7 +233,7 @@ func (c *cli) readKey(stdin bool, provider string) (string, error) {
 	if !ok || !tui.IsTerminal(f) {
 		return "", errors.New("beatapi: hidden terminal input required; use --stdin explicitly for piped input")
 	}
-	return tui.SecretInput(c.ctx, tui.Frame{Brand: "dots proxy", Title: provider + " API key", Mode: "LOCAL CONFIG", Tone: tui.Yellow, Intro: "Ввод скрыт. Ключ хранится только в приватном конфиге. Esc — отмена."}, "")
+	return tui.SecretInput(c.ctx, tui.Frame{Brand: "dots proxy", Title: provider + " API key", Mode: "LOCAL CONFIG", Tone: tui.Yellow, Intro: "Ввод скрыт. Ключ хранится только в приватном конфиге. Esc — отмена."})
 }
 func (c *cli) serve() error {
 	cfg, err := loadConfig(c.config)

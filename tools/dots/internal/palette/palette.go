@@ -14,7 +14,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-var toolNames = []string{"ghostty", "starship", "nushell", "tmux", "lazygit", "yazi", "nvim", "zsh", "gitk", "fastfetch"}
+var toolNames = []string{"ghostty", "starship", "nushell", "tmux", "lazygit", "yazi", "nvim", "zsh", "fastfetch"}
 
 type palette map[string]map[string]string
 
@@ -105,7 +105,6 @@ func run(root string, args []string, out, stderr io.Writer) int {
 		return fail(err)
 	}
 	var all map[string]palette
-	// У meta другая структура, чем у таблиц вариантов.
 	var document struct {
 		Dark   palette `toml:"dark"`
 		Mirage palette `toml:"mirage"`
@@ -132,7 +131,7 @@ func run(root string, args []string, out, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
-	// bat, delta и превью yazi читают собранный кеш, а не tmtheme.xml напрямую.
+	// bat и delta читают собранный кеш (yazi читает tmtheme.xml напрямую).
 	// bat и delta закреплены за ayu-dark, поэтому кеш пересобирается только для dark.
 	if !dry && variant == "dark" && (tool == "" || tool == "yazi") {
 		if bat, err := exec.LookPath("bat"); err == nil {

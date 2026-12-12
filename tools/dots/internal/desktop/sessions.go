@@ -295,7 +295,7 @@ func sessionsInteractive(showAll bool) int {
 			}
 			labels = append(labels, fmt.Sprintf("%s  [%s]  %s", s.Name, detail, ptrText(s.Path)))
 		}
-		selected, action, err := tui.SelectKey(ctx, frame, labels, "", []string{"ctrl-r", "ctrl-x"})
+		selected, action, err := tui.SelectKey(ctx, frame, labels, []string{"ctrl-r", "ctrl-x"})
 		if errors.Is(err, tui.ErrCanceled) || errors.Is(err, context.Canceled) {
 			return 0
 		}

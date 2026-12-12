@@ -4,10 +4,6 @@ return {
   config = function()
     local conform = require 'conform'
 
-    conform.formatters.ruff_format = {
-      prepend_args = { 'format' },
-    }
-
     conform.setup {
       formatters_by_ft = {
         lua = { 'stylua' },
@@ -16,9 +12,8 @@ return {
         json = { 'jq' },
         sh = { 'shfmt' },
         yaml = { 'yamlfmt' },
-        markdown = { 'cbfmt ' },
+        markdown = { 'cbfmt' },
         toml = { 'taplo' },
-        nix = { 'nixfmt' },
       },
       format_on_save = {
         timeout_ms = 100,

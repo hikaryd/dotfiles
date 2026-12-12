@@ -69,7 +69,12 @@ squash | commit | template | message)
 	;;
 esac
 
-AI_HELPER_BIN="${AI_HELPER_BIN:-$HOME/dots/scripts/ai_helper}"
+if git diff --cached --quiet --exit-code; then
+	prepend_ticket_to_file
+	exit 0
+fi
+
+AI_HELPER_BIN="${AI_HELPER_BIN:-$HOME/dots/build/bin/ai_helper}"
 AI_HELPER_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ai-helper"
 AI_HELPER_ERROR_LOG="$AI_HELPER_STATE_DIR/last-error.log"
 mkdir -p "$AI_HELPER_STATE_DIR"

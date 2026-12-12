@@ -172,7 +172,7 @@ end tell`
 	return 1
 }
 
-func styleRun(root string, args []string) int {
+func styleRun(args []string) int {
 	mode := "status"
 	if len(args) == 1 {
 		mode = args[0]

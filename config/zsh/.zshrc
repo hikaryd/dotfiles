@@ -5,7 +5,7 @@ fi
 # <<< lig pre <<<
 
 # =============================================================================
-# ZSH Configuration — migrated from nushell, optimized for performance
+# ZSH Configuration — login shell & fallback interactive config
 # =============================================================================
 
 source "${DOTS_ROOT:-${${(%):-%x}:A:h:h:h}}/config/zsh/commands.zsh"
@@ -19,7 +19,6 @@ setopt HIST_IGNORE_ALL_DUPS
 setopt HIST_SAVE_NO_DUPS
 setopt HIST_REDUCE_BLANKS
 setopt HIST_VERIFY
-setopt INC_APPEND_HISTORY
 
 # --- Shell options ---
 setopt AUTO_CD
@@ -155,7 +154,7 @@ if [[ -o interactive && -t 0 && -t 1 ]]; then
     source /opt/homebrew/share/zsh-autosuggestions/zsh-autosuggestions.zsh
   # Только Ctrl-R; Up, fzf Alt-C/Ctrl-T и быстрые history autosuggestions прежние.
   # Cache исполняется из private user dir; invalidation по binary/config версии.
-  if [[ -t 0 && -t 1 ]] && (( $+commands[atuin] )); then
+  if (( $+commands[atuin] )); then
     _atuin_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/dots"
     _atuin_cache="$_atuin_cache_dir/atuin-init.zsh"
     if [[ ! -s "$_atuin_cache" || "$commands[atuin]" -nt "$_atuin_cache" || "$HOME/.zshrc" -nt "$_atuin_cache" ]]; then

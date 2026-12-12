@@ -3,7 +3,7 @@
 # Серверная часть: AmneziaWG-сервер + sing-box (tproxy gateway) + adblock + панель.
 # Запускается НА VPS (Debian/Ubuntu) скриптом install.sh. Идемпотентен.
 # Параметры берутся из переменных окружения (см. дефолты ниже).
-# В конце печатает блок ===VARS=== с данными для настройки роутера.
+# В конце печатает блок ===VARS=== с секретом панели (параметры роутера выдаёт peer-register.sh register).
 set -euo pipefail
 
 SUB_URL=${SUB_URL:?need SUB_URL}
@@ -303,11 +303,9 @@ systemctl enable --now awg-watchdog.timer sing-box-update.timer vpn-health.timer
 say "TCP для отдельных пиров (по умолчанию выключен; существующий выбор сохраняется)"
 /etc/sing-box/dots-vpn tcp-tuning install
 
-# ключи роутеров тут не печатаем — их выдаёт peer-register.sh register
+# ключи и параметры роутеров выдаёт peer-register.sh register
 emit_vars() {
   echo "===VARS==="
-  echo "SERVER_PUB=$(cat server.pub)"
-  echo "AWG_PARAMS=$Jc $Jmin $Jmax $S1 $S2 $H1 $H2 $H3 $H4"
   echo "PANEL_SECRET=$(cat /etc/sing-box/secret.txt)"
   echo "===END==="
 }

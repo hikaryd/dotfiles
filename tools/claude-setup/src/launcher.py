@@ -256,8 +256,8 @@ def environment(url, port, *, host_access=False):
     return env
 
 
-def profile(port, working_directory=None, installing=None):
-    if working_directory is not None and not installing:
+def profile(port, *, host_access=False, installing=None):
+    if host_access and not installing:
         protected = [ROOT, CONFIG.parent, VERSIONS, BASE / "current", BASE / ".owner"]
         protected.extend(REAL_HOME / ".local/bin" / name for name in ("claude", "claude-setup", "claude-browser"))
         return make_host_profile(protected)
@@ -266,14 +266,14 @@ def profile(port, working_directory=None, installing=None):
     protected.extend(REAL_HOME / ".local/bin" / name for name in ("claude", "claude-setup", "claude-browser"))
     if installing:
         writes.append(installing)
-    return make_profile(port, writes, protected, validate_stdio(), working_directory=working_directory)
+    return make_profile(port, writes, protected, validate_stdio())
 
 
 def run_claude(arguments, config):
     url = config.get("proxy_url", "")
     direct_hosts = validate_direct_hosts(config.get("direct_https_hosts", []))
     validate_proxy(url)
-    cwd = Path.cwd().resolve(strict=True)
+    Path.cwd().resolve(strict=True)
     current = BASE / "current"
     binary = (current / "node_modules/.bin/claude").resolve(strict=True)
     if VERSIONS.resolve() not in binary.parents:
@@ -281,7 +281,7 @@ def run_claude(arguments, config):
     if arguments and arguments[0] in ("install", "update"):
         raise ValueError("Use claude-setup install for guarded updates")
     port = relay(url, direct_hosts)
-    command = sandbox_argv(profile(port, working_directory=cwd), [str(binary)] + arguments)
+    command = sandbox_argv(profile(port, host_access=True), [str(binary)] + arguments)
     env = environment(url, port, host_access=True)
     close_extra_fds()
     os.execve(command[0], command, env)
@@ -388,7 +388,7 @@ def main():
         elif mode == "claude-setup" and arguments == ["check"]:
             check(config)
         else:
-            print("Usage: claude [args] | claude-setup settings|check|install|relay-stop | claude-browser start|status", file=sys.stderr)
+            print("Usage: claude [args] | claude-setup configure|configure-direct|settings|check|install|relay-stop | claude-browser [configure|start|prepare|status]", file=sys.stderr)
             sys.exit(2)
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, EOFError, KeyboardInterrupt) as error:
         # Validation errors never echo proxy credentials or subprocess arguments.

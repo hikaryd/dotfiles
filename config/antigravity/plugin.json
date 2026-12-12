@@ -1,6 +1,6 @@
 {
-  "name": "migrated-settings",
-  "displayName": "Migrated settings",
+  "name": "dots",
+  "displayName": "Dots",
   "version": "1.0.0",
-  "description": "MCP servers, skills, subagents, and rules managed by dots."
+  "description": "MCP servers, subagents, and rules managed by dots."
 }

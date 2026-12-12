@@ -35,14 +35,6 @@ return {
 			enabled = true,
 		},
 		image = { enabled = false },
-		picker = {
-			sources = {
-				explorer = {
-					auto_close = true,
-					layout = { preset = "vscode" },
-				},
-			},
-		},
 		dashboard = { enabled = false },
 	},
 	keys = {
@@ -50,12 +42,6 @@ return {
 			"<leader>d",
 			function()
 				Snacks.picker.diagnostics()
-			end,
-		},
-		{
-			"<leader>e",
-			function()
-				Snacks.explorer.reveal()
 			end,
 		},
 		{

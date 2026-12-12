@@ -286,7 +286,7 @@ def seed_gemini_dirs(real_home, profile_home, profile):
 
     # Copy only enabled plugins so remoteControlHostname and sidecar projectIds stay isolated.
     def read_seed_config():
-        plugins = {"migrated-settings": {"enabled": True}}
+        plugins = {"dots": {"enabled": True}}
         real_cfg_json = real_gemini / "config" / "config.json"
         if real_cfg_json.is_file():
             try:

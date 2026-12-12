@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,23 +115,17 @@ func gitStatus(ctx context.Context, path string) gitState {
 	return g
 }
 
-type process struct {
-	parent  int
-	command string
-}
-
-func parseProcesses(data string) map[int]process {
-	m := map[int]process{}
+func parseProcesses(data string) map[int]int {
+	m := map[int]int{}
 	for _, line := range strings.Split(data, "\n") {
 		f := strings.Fields(line)
-		if len(f) < 3 {
+		if len(f) < 2 {
 			continue
 		}
 		pid, e := strconv.Atoi(f[0])
 		parent, pe := strconv.Atoi(f[1])
 		if e == nil && pe == nil && pid >= 0 && parent >= 0 {
-			rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), f[0])), f[1]))
-			m[pid] = process{parent, filepath.Base(rest)}
+			m[pid] = parent
 		}
 	}
 	return m
@@ -184,14 +177,14 @@ func rootForCwd(cwd string, projects []project) string {
 	}
 	return id
 }
-func ancestorProject(pid int, processes map[int]process, panes map[int]string) string {
+func ancestorProject(pid int, processes map[int]int, panes map[int]string) string {
 	visited := map[int]bool{}
 	for pid != 0 && !visited[pid] {
 		if p := panes[pid]; p != "" {
 			return p
 		}
 		visited[pid] = true
-		pid = processes[pid].parent
+		pid = processes[pid]
 	}
 	return ""
 }
@@ -218,7 +211,7 @@ func localPorts(ctx context.Context, projects []project) (map[string][]portRow, 
 	if len(listeners) == 0 {
 		return attributed, unassigned, warnings
 	}
-	r, e = statusCommand(ctx, "ps", "-axo", "pid=,ppid=,comm=")
+	r, e = statusCommand(ctx, "ps", "-axo", "pid=,ppid=")
 	processes := parseProcesses(r.out)
 	if e != nil || r.code != 0 {
 		warnings = append(warnings, "Process ancestry unavailable")

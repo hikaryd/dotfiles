@@ -16,7 +16,6 @@ return {
         dockerls = {},
         jqls = {},
         nushell = {},
-        nil_ls = {},
         -- ty — единственный Python IDE-provider; Ruff отвечает за lint/format.
         ty = {
           settings = {

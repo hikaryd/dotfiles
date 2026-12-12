@@ -36,7 +36,7 @@ font-thicken-strength = 128
 # Операторы остаются отдельными символами, без декоративных лигатур.
 font-feature = -calt, -liga, -dlig
 
-# Контракт цветового пространства для macOS-шейдера курсора.
+# Цветовое пространство macOS.
 window-colorspace = display-p3
 alpha-blending = native
 unfocused-split-opacity = 0.94
@@ -67,8 +67,6 @@ cursor-text = cell-background
 cursor-opacity = 1
 
 mouse-hide-while-typing = true
-
-shell-integration-features = no-cursor
 
 confirm-close-surface = false
 

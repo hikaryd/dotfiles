@@ -17,9 +17,7 @@ __pycache__/
 *.profraw
 *.profdata
 *~
-__pycache__/
 *.py[cod]
-.dual-graph/
 /CLAUDE.md
 AGENTS.md
 
@@ -28,12 +26,10 @@ AGENTS.md
 
 # Antigravity private local overlays (never commit).
 /config/antigravity/mcp.private.json
-/config/antigravity/mcp.local.json
-/config/antigravity/rules/private/
-/config/antigravity/skills/private/
 
-# Claude MCP servers with internal endpoints (never commit).
+# Claude MCP servers and private local settings (never commit).
 /config/claude/mcp.private.json
+/config/claude/settings.private.json
 
 # Machine-local identity, endpoints, and cluster coordinates.
 config/zsh/private.zsh
@@ -54,11 +50,9 @@ config/git/private.inc
 # Локальные отчёты, состояние агентов и кэши.
 /.omx/
 /.omc/
-/.venv/
 /.mypy_cache/
 /.pytest_cache/
 /.ruff_cache/
-/docs/private/
 
 # Compiled native runtime aliases and cross-builds.
 /build/

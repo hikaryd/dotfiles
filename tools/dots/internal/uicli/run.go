@@ -15,13 +15,15 @@ import (
 	"dots/native/internal/tui"
 )
 
+const uiUsage = "Использование: dots-tools ui select|input|confirm|snapshot|message [--brand TEXT] [--title TEXT] [--mode TEXT] [--level info|success|warning|error] [--value TEXT] [--secret]"
+
 func Run(args []string) int {
 	if len(args) > 0 && oneOf(args[0], "--help", "-h", "help") {
-		fmt.Println("Использование: dots-tools ui select|input|confirm|snapshot|message [--brand TEXT] [--title TEXT] [--secret]")
+		fmt.Println(uiUsage)
 		return 0
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Использование: dots-tools ui select|input|confirm|snapshot|message [--brand TEXT] [--title TEXT] [--mode TEXT] [--secret] [--value TEXT]")
+		fmt.Fprintln(os.Stderr, uiUsage)
 		return 2
 	}
 	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
@@ -29,22 +31,20 @@ func Run(args []string) int {
 	title := flags.String("title", "", "screen title")
 	mode := flags.String("mode", "LOCAL", "operation mode")
 	level := flags.String("level", "info", "message level: info|success|warning|error")
-	intro := flags.String("intro", "", "screen explanation")
 	value := flags.String("value", "", "initial non-secret input")
 	secret := flags.Bool("secret", false, "mask input")
-	multi := flags.Bool("multi", false, "select multiple rows")
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || !oneOf(args[0], "select", "input", "confirm", "snapshot", "message") || *secret && (args[0] != "input" || *value != "") || *multi && args[0] != "select" {
+	if flags.NArg() != 0 || !oneOf(args[0], "select", "input", "confirm", "snapshot", "message") || *secret && (args[0] != "input" || *value != "") {
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	frame := tui.Frame{Brand: *brand, Title: *title, Mode: *mode, Intro: *intro, Tone: tui.Green}
+	frame := tui.Frame{Brand: *brand, Title: *title, Mode: *mode, Tone: tui.Green}
 	if *mode == "ACTION" {
 		frame.Tone = tui.Yellow
 	}
@@ -91,20 +91,16 @@ func Run(args []string) int {
 				fmt.Fprintln(os.Stderr, "ui: no choices")
 				return 1
 			}
-			var indexes []int
-			indexes, err = tui.Select(ctx, frame, rows, "", *multi)
+			var index int
+			index, err = tui.Select(ctx, frame, rows)
 			if err == nil {
-				for _, index := range indexes {
-					if _, err = fmt.Fprintln(os.Stdout, rows[index]); err != nil {
-						break
-					}
-				}
+				_, err = fmt.Fprintln(os.Stdout, rows[index])
 			}
 		}
 	case "input":
 		var answer string
 		if *secret {
-			answer, err = tui.SecretInput(ctx, frame, "")
+			answer, err = tui.SecretInput(ctx, frame)
 		} else {
 			answer, err = tui.Input(ctx, frame, *value)
 		}

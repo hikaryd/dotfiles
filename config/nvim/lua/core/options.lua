@@ -1,6 +1,3 @@
--- Basic options that should be set first
-vim.cmd 'set modifiable'
-
 -- UI and Display
 vim.opt.termguicolors = true
 vim.opt.number = true

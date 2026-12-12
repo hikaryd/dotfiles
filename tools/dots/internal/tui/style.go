@@ -12,19 +12,14 @@ import (
 )
 
 const (
-	Reset     = "\x1b[0m"
-	Bold      = "\x1b[1m"
-	Faint     = "\x1b[2m"
-	Unbold    = "\x1b[22m"
-	Dim       = "\x1b[38;2;160;160;160m"
-	Text      = "\x1b[38;2;255;255;255m"
-	Accent    = "\x1b[38;2;255;199;153m"
-	Green     = "\x1b[38;2;153;255;228m"
-	Yellow    = "\x1b[38;2;255;199;153m"
-	Red       = "\x1b[38;2;255;128;128m"
-	Purple    = "\x1b[38;2;255;199;153m"
-	Border    = "\x1b[38;2;40;40;40m"
-	Highlight = "\x1b[30;48;2;255;199;153m"
+	Reset  = "\x1b[0m"
+	Bold   = "\x1b[1m"
+	Dim    = "\x1b[38;2;160;160;160m"
+	Accent = "\x1b[38;2;255;199;153m"
+	Green  = "\x1b[38;2;153;255;228m"
+	Yellow = "\x1b[38;2;255;199;153m"
+	Red    = "\x1b[38;2;255;128;128m"
+	Border = "\x1b[38;2;40;40;40m"
 )
 
 func Plain(value string) string { return terminalText(value, false) }
@@ -80,13 +75,10 @@ func Size(file *os.File) (int, int) {
 }
 
 type Frame struct {
-	Brand, Title, Subtitle, Mode, Tone, Body, Footer string
-	Targets                                          []string
-	Intro, Prompt, Action                            string
-	Width, Height                                    int
-	Color                                            bool
-	// Исходный индекс строки, выделенной при открытии Select.
-	InitialIndex int
+	Brand, Title, Mode, Tone, Body, Footer string
+	Intro, Prompt                          string
+	Width, Height                          int
+	Color                                  bool
 	// Индексы строк, скрытых при пустом запросе; появляются, как только начат ввод.
 	SearchOnly []int
 }
@@ -106,18 +98,10 @@ func (f Frame) Header() string {
 	if tone == "" {
 		tone = Green
 	}
-	labels := []string{}
-	for _, label := range f.Targets {
-		if clean := Clean(label); clean != "" {
-			labels = append(labels, clean)
-		}
-	}
-	labels = append(labels, Clean(mode))
-	right := Clip(strings.Join(labels, "  "), width-4)
+	right := Clip(Clean(mode), width-4)
 	left := Clip(title, max(1, width-Width(right)-2))
 	space := max(1, width-Width(left)-Width(right))
-	return Paint(left, Accent+Bold, f.Color) + strings.Repeat(" ", space) + Paint(right, tone+Bold, f.Color) + "\n" +
-		Paint(Clip(Clean(f.Subtitle), width), Dim, f.Color) + "\n" +
+	return Paint(left, Accent+Bold, f.Color) + strings.Repeat(" ", space) + Paint(right, tone+Bold, f.Color) + "\n\n" +
 		Paint(strings.Repeat("─", width), Border, f.Color) + "\n"
 }
 func (f Frame) Render() string {

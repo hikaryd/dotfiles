@@ -95,9 +95,6 @@ func (c *controller) installService() error {
 	return c.installServiceAt(executable)
 }
 func (c *controller) installServiceAt(executable string) error {
-	if err := servicePlatform(runtime.GOOS); err != nil {
-		return err
-	}
 	if _, err := c.ownedService(); err != nil {
 		return err
 	}

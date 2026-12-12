@@ -102,14 +102,7 @@ func measureRoute(ctx context.Context, proxy, countryTarget, apiTarget string, s
 }
 
 func (c *controller) measureRoute(ctx context.Context, proxy string, samples int) (measurement, error) {
-	country, api := c.countryTarget, c.apiTarget
-	if country == "" {
-		country = countryURL
-	}
-	if api == "" {
-		api = openAIURL
-	}
-	return measureRoute(ctx, proxy, country, api, samples)
+	return measureRoute(ctx, proxy, countryURL, openAIURL, samples)
 }
 
 func (c *controller) probeServer(ctx context.Context, server object, samples int) (measurement, error) {

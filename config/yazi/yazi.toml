@@ -33,15 +33,4 @@ image_quality = 90
 prepend_previewers = [
 	# Directory tree via eza
 	{ mime = "inode/directory", run = "eza-preview" },
-	# Media metadata (audio/video only — images keep their thumbnail)
-	{ mime = "audio/*", run = "mediainfo" },
-	{ mime = "video/*", run = "mediainfo" },
-	# Archive contents listing
-	{ mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}", run = "ouch --show-file-icons" },
-	# Rendered Markdown
-	{ url = "*.md", run = "glow" },
-]
-prepend_preloaders = [
-	{ mime = "audio/*", run = "mediainfo" },
-	{ mime = "video/*", run = "mediainfo" },
 ]

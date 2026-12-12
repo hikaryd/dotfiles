@@ -116,7 +116,7 @@ func managedLinkTargets(root string) ([]string, error) {
 func tinycastHotkey() error {
 	// Codable HotKeyBinding.combo из Swift; Carbon optionKey=2048, kVK_ANSI_A=0.
 	const binding = `{"combo":{"_0":{"carbonModifiers":2048,"carbonKeyCode":0}}}`
-	if e := cliQuiet("defaults", "write", "com.tinycast.app", "hotkey.togglePalette", "-string", binding); e != nil {
+	if e := cliQuiet("defaults", "write", "com.abueammar.tinycast", "hotkey.togglePalette", "-string", binding); e != nil {
 		return e
 	}
 	fmt.Println("Tinycast launcher hotkey set to Option+A (restart Tinycast to apply)")

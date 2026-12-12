@@ -101,18 +101,6 @@ return {
 					SnacksPicker = { link = "NormalFloat" },
 					SnacksPickerBorder = { link = "FloatBorder" },
 					SnacksPickerTitle = { link = "FloatTitle" },
-
-					TelescopeNormal = { link = "NormalFloat" },
-					TelescopeBorder = { link = "FloatBorder" },
-					TelescopePromptNormal = { link = "NormalFloat" },
-					TelescopeResultsNormal = { link = "NormalFloat" },
-					TelescopePreviewNormal = { link = "NormalFloat" },
-					TelescopePromptBorder = { link = "FloatBorder" },
-					TelescopeResultsBorder = { link = "FloatBorder" },
-					TelescopePreviewBorder = { link = "FloatBorder" },
-					TelescopePromptTitle = { link = "Title" },
-					TelescopeResultsTitle = { link = "Title" },
-					TelescopePreviewTitle = { link = "Title" },
 				},
 			})
 

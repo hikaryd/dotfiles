@@ -7,7 +7,6 @@ typeset -gA dots_color=(
   selection '#2a2a2a'
   accent    '#ffc799'
   error     '#ff8080'
-  info      '#8fb4e0'
   hint      '#c8a8e0'
   string    '#99ffe4'
   dim       '#5c5c5c'

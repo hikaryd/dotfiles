@@ -6,7 +6,7 @@ import (
 	"os"
 )
 
-func Run(root string, args []string) int { return run(args, os.Stdin, os.Stdout, os.Stderr) }
+func Run(args []string) int { return run(args, os.Stdin, os.Stdout, os.Stderr) }
 func run(args []string, in io.Reader, out, errout io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(errout, "Использование: dots-tools agents ai")

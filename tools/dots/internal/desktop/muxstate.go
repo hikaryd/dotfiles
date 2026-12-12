@@ -50,14 +50,14 @@ var (
 func muxStatePath() string { return filepath.Join(dataHome(), "dots/tmux-state.json") }
 func muxLockPath() string  { return filepath.Join(dataHome(), "dots/tmux-state.lock") }
 
-func withMuxLock(nonBlocking bool, fn func(lockFile *os.File) error) (bool, error) {
+func withMuxLock(nonBlocking bool, fn func(lockFile *os.File) error) error {
 	p := muxLockPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-		return false, err
+		return err
 	}
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer f.Close()
 	how := syscall.LOCK_EX
@@ -66,12 +66,12 @@ func withMuxLock(nonBlocking bool, fn func(lockFile *os.File) error) (bool, erro
 	}
 	if err := syscall.Flock(int(f.Fd()), how); err != nil {
 		if nonBlocking && errors.Is(err, syscall.EWOULDBLOCK) {
-			return false, nil
+			return nil
 		}
-		return false, err
+		return err
 	}
 	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
-	return true, fn(f)
+	return fn(f)
 }
 
 func readCooldownUntil(f *os.File) int64 {
@@ -256,7 +256,7 @@ func captureMuxState() (muxState, error) {
 }
 
 func saveMuxState(auto bool) error {
-	_, err := withMuxLock(auto, func(lockFile *os.File) error {
+	return withMuxLock(auto, func(lockFile *os.File) error {
 		if auto && time.Now().UnixNano() < readCooldownUntil(lockFile) {
 			return nil
 		}
@@ -282,13 +282,12 @@ func saveMuxState(auto bool) error {
 		}
 		return atomicWrite(muxStatePath(), append(b, '\n'))
 	})
-	return err
 }
 
 func restoreMuxState() (int, string, error) {
 	restored := 0
 	activeName := ""
-	_, err := withMuxLock(false, func(lockFile *os.File) error {
+	err := withMuxLock(false, func(lockFile *os.File) error {
 		st, err := readMuxState()
 		if err != nil || st == nil || len(st.Sessions) == 0 {
 			return err

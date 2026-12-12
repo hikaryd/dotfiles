@@ -1,5 +1,6 @@
 return {
   'chrisgrieser/nvim-early-retirement',
+  main = 'early-retirement',
   config = true,
   event = 'VeryLazy',
   opts = {

@@ -3,17 +3,9 @@
     ~/.agents/skills/peekaboo:
       path: config/peekaboo/skill
       create: true
-    ~/.local/bin/dots-tools:
-      path: build/bin/dots-tools
-      create: true
-      force: false
     # Ghostty
     ~/.config/ghostty/config:
       path: config/ghostty/config
-      create: true
-      force: true
-    ~/.config/ghostty/shaders:
-      path: config/ghostty/shaders
       create: true
       force: true
     # Yazi
@@ -91,13 +83,9 @@
         install_plugin "yazi-rs/plugins:jump-to-char" jump-to-char.yazi
         install_plugin "yazi-rs/plugins:smart-enter"  smart-enter.yazi
         install_plugin "yazi-rs/plugins:toggle-pane"  toggle-pane.yazi
-        # Starship в заголовке, как в shell
+        # Starship в заголовке Yazi
         install_plugin "Rolv-Apneseth/starship"       starship.yazi
-        # Превью, архивы, статусная строка
-        install_plugin "ndtoan96/ouch"                ouch.yazi
-        install_plugin "boydaihungst/mediainfo"       mediainfo.yazi
-        install_plugin "Reledia/glow"                 glow.yazi
-        install_plugin "boydaihungst/restore"         restore.yazi
+        # Архивы и статусная строка
         install_plugin "KKV9/compress"                compress.yazi
         install_plugin "imsi32/yatline"               yatline.yazi
       description: Плагины yazi

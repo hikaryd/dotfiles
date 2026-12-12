@@ -23,7 +23,9 @@ import sys
 import tempfile
 
 ALLOWED_MCP_KEYS = {"command", "args", "env", "cwd", "url", "headers", "disabled", "variables"}
-SKIP_SKILLS = {"claude-statusbar"}
+# Loaded globally via ~/.gemini/GEMINI.md (symlinked into profiles by agy-profile).
+SKIP_RULES = {"response-style.md"}
+LEGACY_PLUGINS = ("migrated-settings",)
 MAX_RULE_BYTES = 24000
 
 
@@ -144,7 +146,7 @@ def collect_rules(repo, home):
         if not src.is_dir() or src.is_symlink():
             continue
         for item in sorted(src.glob("*.md")):
-            if item.is_symlink() or not item.is_file():
+            if item.is_symlink() or not item.is_file() or item.name in SKIP_RULES:
                 continue
             text = item.read_text(encoding="utf-8").strip()
             if not text:
@@ -160,49 +162,6 @@ def collect_rules(repo, home):
     return combined
 
 
-def copy_skills(repo, home, dst_skills):
-    sources = [
-        home / ".local/share/claude-guard/home/.claude/skills",
-        home / ".agents/skills",
-    ]
-
-    copied = []
-    seen = set()
-    for src in sources:
-        if not src.is_dir() or src.is_symlink():
-            continue
-        for entry in sorted(src.iterdir()):
-            if entry.name.startswith(".") or entry.name in SKIP_SKILLS or entry.name in seen:
-                continue
-            try:
-                target = entry.resolve(strict=True)
-            except OSError:
-                continue
-            if not target.is_dir() or not (target / "SKILL.md").is_file():
-                continue
-            shutil.copytree(
-                target,
-                dst_skills / entry.name,
-                symlinks=False,
-                ignore_dangling_symlinks=True,
-                ignore=shutil.ignore_patterns(".DS_Store", ".git", "__pycache__"),
-            )
-            seen.add(entry.name)
-            copied.append(entry.name)
-
-    jevgrep_skill = repo / "config/jevgrep/skill"
-    if "jevgrep" not in copied and (jevgrep_skill / "SKILL.md").is_file():
-        shutil.copytree(
-            jevgrep_skill,
-            dst_skills / "jevgrep",
-            symlinks=False,
-            ignore_dangling_symlinks=True,
-            ignore=shutil.ignore_patterns(".DS_Store", ".git", "__pycache__"),
-        )
-        copied.append("jevgrep")
-    return copied
-
-
 def copy_agents(repo, home, dst_agents):
     copied = {}
     for src in (repo / "config/antigravity/agents", home / ".config/antigravity/agents"):
@@ -214,6 +173,102 @@ def copy_agents(repo, home, dst_agents):
             shutil.copy2(item, dst_agents / item.name)
             copied[item.name] = True
     return list(copied)
+
+
+def is_safe_existing_dir(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return (
+        not stat.S_ISLNK(info.st_mode)
+        and stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and not (info.st_mode & 0o022)
+    )
+
+
+def migrate_single_plugin_config(cfg_path, plugin_name):
+    if not cfg_path.exists() and not cfg_path.is_symlink():
+        return True
+    if cfg_path.is_symlink():
+        print(f"agy-setup: warning: skipping symlink config {cfg_path}", file=sys.stderr)
+        return False
+    try:
+        data = read_private_json(cfg_path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"agy-setup: warning: could not migrate {cfg_path}: {exc}", file=sys.stderr)
+        return False
+    plugins = data.get("plugins")
+    if not isinstance(plugins, dict):
+        return True
+    changed = False
+    for old in LEGACY_PLUGINS:
+        if old != plugin_name and old in plugins:
+            enabled = plugins.pop(old)
+            plugins.setdefault(plugin_name, enabled)
+            changed = True
+    if changed:
+        fd, tmp = tempfile.mkstemp(prefix=".config.", dir=cfg_path.parent)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, indent=2, ensure_ascii=False)
+                handle.write("\n")
+            os.replace(tmp, cfg_path)
+        except BaseException:
+            pathlib.Path(tmp).unlink(missing_ok=True)
+            raise
+    return True
+
+
+def migrate_plugin_configs(home, plugin_name):
+    ok = migrate_single_plugin_config(home / ".gemini/config/config.json", plugin_name)
+    profiles_root = home / ".local/share/agy-profiles"
+    if not profiles_root.exists() and not profiles_root.is_symlink():
+        return ok
+    for ancestor in (home / ".local", home / ".local/share", profiles_root):
+        if not is_safe_existing_dir(ancestor):
+            print(f"agy-setup: warning: unsafe profiles ancestor {ancestor}", file=sys.stderr)
+            return False
+    for prof in sorted(profiles_root.iterdir()):
+        try:
+            pinfo = prof.lstat()
+        except OSError as exc:
+            print(f"agy-setup: warning: could not inspect {prof}: {exc}", file=sys.stderr)
+            ok = False
+            continue
+        if not stat.S_ISLNK(pinfo.st_mode) and stat.S_ISREG(pinfo.st_mode):
+            continue
+        if not is_safe_existing_dir(prof):
+            print(f"agy-setup: warning: unsafe profile entry {prof}", file=sys.stderr)
+            ok = False
+            continue
+        lock_path = prof / ".init.lock"
+        lock_fd = None
+        try:
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            linfo = os.fstat(lock_fd)
+            if not stat.S_ISREG(linfo.st_mode) or linfo.st_uid != os.getuid():
+                print(f"agy-setup: warning: unsafe profile lock {lock_path}", file=sys.stderr)
+                ok = False
+                continue
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            prof_gemini = prof / ".gemini"
+            prof_cfg = prof_gemini / "config"
+            if not is_safe_existing_dir(prof_gemini) or not is_safe_existing_dir(prof_cfg):
+                if prof_gemini.exists() or prof_gemini.is_symlink():
+                    ok = False
+                continue
+            if not migrate_single_plugin_config(prof_cfg / "config.json", plugin_name):
+                ok = False
+        except OSError as exc:
+            print(f"agy-setup: warning: could not lock/migrate {prof}: {exc}", file=sys.stderr)
+            ok = False
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
+    return ok
 
 
 def main():
@@ -274,11 +329,6 @@ def main():
             if not agents:
                 (stage / "agents").rmdir()
 
-            (stage / "skills").mkdir(mode=0o700)
-            skills = copy_skills(repo, home, stage / "skills")
-            if not skills:
-                (stage / "skills").rmdir()
-
             # Validate staged plugin before replacing any existing installation.
             json.loads((stage / "plugin.json").read_text(encoding="utf-8"))
             json.loads(mcp_path.read_text(encoding="utf-8"))
@@ -299,9 +349,16 @@ def main():
             if backup is not None and backup.exists():
                 shutil.rmtree(backup)
 
+            # Migrate config.json files before removing legacy plugin dirs so no profile points at a deleted plugin.
+            if migrate_plugin_configs(home, plugin_name):
+                for old in LEGACY_PLUGINS:
+                    old_dir = plugins_dir / old
+                    if old != plugin_name and old_dir.is_dir() and not old_dir.is_symlink():
+                        shutil.rmtree(old_dir)
+
             print(
                 f"agy-setup: {plugin_name} установлен "
-                f"(skills: {len(skills)}, agents: {len(agents)}, mcp: {len(mcp_data['mcpServers'])})"
+                f"(agents: {len(agents)}, mcp: {len(mcp_data['mcpServers'])})"
             )
         finally:
             if stage.exists():

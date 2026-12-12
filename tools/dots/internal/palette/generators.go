@@ -23,14 +23,12 @@ func (g generator) generateTool(name string) error {
 		if err := g.write(relative, text, false); err != nil {
 			return err
 		}
-	case "tmux", "gitk", "fastfetch":
+	case "tmux", "fastfetch":
 		var err error
 		text := ""
 		switch name {
 		case "tmux":
 			relative = "tmux/tmux.conf"
-		case "gitk":
-			relative = "git/gitk"
 		case "fastfetch":
 			relative = "fastfetch/config.jsonc"
 		}
@@ -40,8 +38,6 @@ func (g generator) generateTool(name string) error {
 		switch name {
 		case "tmux":
 			text, err = replaceLines(text, "set -g ", "'", tmuxLines, ctx)
-		case "gitk":
-			text, err = replaceLines(text, "set ", "", gitkLines, ctx)
 		case "fastfetch":
 			text, err = replaceFastfetch(text, ctx)
 		}

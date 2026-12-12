@@ -12,7 +12,6 @@ map("n", "<Esc>", "<cmd>nohlsearch<CR>", "Clear search highlights")
 map("n", "v$", "v$h", "Visual: select to end of line minus one char")
 
 -- File Explorer
--- map('n', '<Space>e', ':Neotree float reveal=true<CR>', 'Toggle file explorer')
 vim.keymap.set("n", "<leader>e", function()
 	local ok, fyler = pcall(require, "fyler")
 	if not ok then
@@ -37,8 +36,6 @@ map("v", "<A-j>", "<cmd>m '>+1<CR>gv=gv", "Visual: move lines down")
 map("v", "<A-k>", "<cmd>m '<-2<CR>gv=gv", "Visual: move lines up")
 map("n", "<A-j>", "<cmd>m .+1<CR>==", "Move current line down")
 map("n", "<A-k>", "<cmd>m .-2<CR>==", "Move current line up")
-
-map("n", "<leader>or", "<cmd>OverseerRun<CR>", "Run overseer")
 
 map("n", "K", "<cmd>Lspsaga hover_doc<CR>", "Saga Hover")
 map("n", "<leader>do", "<cmd>Lspsaga show_cursor_diagnostics<CR>", "Saga diag (focuses)")

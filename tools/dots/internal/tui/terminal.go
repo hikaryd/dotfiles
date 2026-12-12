@@ -16,7 +16,6 @@ import (
 
 var ErrNoTerminal = errors.New("interactive terminal required")
 var ErrCanceled = errors.New("selection canceled")
-var ErrAction = errors.New("additional screen action")
 
 type Key struct{ Name, Text string }
 
@@ -128,8 +127,6 @@ func Keys(ctx context.Context, input *os.File) <-chan Key {
 						if second == '[' {
 							send(Key{Name: "down"})
 						}
-					case "101;5u", "1091;5u", "27;5;101~":
-						send(Key{Name: "ctrl-e"})
 					case "108;5u", "1076;5u", "27;5;108~":
 						send(Key{Name: "ctrl-l"})
 					case "111;5u", "1097;5u", "27;5;111~":
@@ -138,10 +135,6 @@ func Keys(ctx context.Context, input *os.File) <-chan Key {
 						send(Key{Name: "ctrl-r"})
 					case "120;5u", "1095;5u", "27;5;120~":
 						send(Key{Name: "ctrl-x"})
-					case "C":
-						send(Key{Name: "right"})
-					case "D":
-						send(Key{Name: "left"})
 					case "H":
 						send(Key{Name: "home"})
 					case "F":
@@ -179,18 +172,12 @@ func Keys(ctx context.Context, input *os.File) <-chan Key {
 				}
 				name := "text"
 				switch r {
-				case 1:
-					name = "ctrl-a"
 				case 3:
 					name = "ctrl-c"
 				case 4:
 					name = "ctrl-d"
-				case 5:
-					name = "ctrl-e"
 				case 8, 127:
 					name = "backspace"
-				case '\t':
-					name = "tab"
 				case '\r', '\n':
 					name = "enter"
 				case 12:

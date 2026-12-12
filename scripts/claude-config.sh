@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply the shared Claude config from dots to ~/.claude and the claude-guard profile.
+# Apply the shared Claude config from dots to the claude-guard profile.
 set -euo pipefail
 umask 077
 
@@ -125,6 +125,9 @@ def main():
 
     changes = []
     settings = read_object(repo / "settings.json")
+    private_settings = repo / "settings.private.json"
+    if private_settings.exists():
+        merge(settings, read_object(private_settings))
     if update_json(profile / "settings.json", lambda data: merge(data, settings)):
         changes.append("settings.json")
 

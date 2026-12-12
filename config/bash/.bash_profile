@@ -2,10 +2,3 @@
 if [[ -f ~/.bashrc ]]; then
   source ~/.bashrc
 fi
-. "$HOME/.cargo/env"
-[ -r "$HOME/.config/shell/claude-guard.sh" ] && . "$HOME/.config/shell/claude-guard.sh"
-[ -r "$HOME/.config/shell/agy.sh" ] && . "$HOME/.config/shell/agy.sh"
-
-
-# Added by Antigravity CLI installer
-export PATH="$HOME/.local/bin:$PATH"

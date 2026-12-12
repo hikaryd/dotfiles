@@ -1,17 +1,16 @@
 # Taps
-tap "koekeishiya/formulae"
 tap "acsandmann/tap"
-tap "asmvik/formulae"
 tap "duongductrong/snapzy", "https://github.com/duongductrong/Snapzy"
 tap "abue-ammar/tinycast"
 tap "homebrew-zathura/zathura"
-tap "ajrosen/tap"
 tap "openclaw/tap"
 tap "crmne/tap"
+tap "mstormer/tap"
 
 # Основные системные пакеты
 brew "coreutils"
 brew "neovim"
+brew "tree-sitter-cli"
 brew "bat"
 brew "python"
 brew "pcre2"
@@ -75,7 +74,6 @@ brew "prettier"
 brew "prettierd"
 
 # Python
-brew "pyright"
 brew "ruff"
 
 # Rust
@@ -140,4 +138,5 @@ cask "mos"
 cask "karabiner-elements"
 cask "duongductrong/snapzy/snapzy"
 cask "abue-ammar/tinycast/tinycast" # Native launcher; Option+A
+cask "mstormer/tap/ffwd" # Нативный аудио- и видеоплеер
 cask "openlogi"

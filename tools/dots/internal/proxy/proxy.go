@@ -24,18 +24,17 @@ const noProxy = "127.0.0.1,localhost,::1,*.local"
 var proxyKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "WS_PROXY", "WSS_PROXY", "ws_proxy", "wss_proxy", "NO_PROXY", "no_proxy"}
 
 type controller struct {
-	home, dir                string
-	countryTarget, apiTarget string
-	port                     int
-	in                       *bufio.Reader
-	rawIn                    io.Reader
-	ctx                      context.Context
-	out, errOut              io.Writer
+	home, dir   string
+	port        int
+	in          *bufio.Reader
+	rawIn       io.Reader
+	ctx         context.Context
+	out, errOut io.Writer
 }
 
-func Run(root string, args []string) int { return run(root, args, os.Stdin, os.Stdout, os.Stderr) }
+func Run(args []string) int { return run(args, os.Stdin, os.Stdout, os.Stderr) }
 
-func run(_ string, args []string, in io.Reader, out, errOut io.Writer) int {
+func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) > 0 && args[0] == "beatapi" {
 		return beatapi.Run(args[1:], in, out, errOut)
 	}
@@ -162,7 +161,7 @@ func (c *controller) interactive() bool {
 }
 func (c *controller) prompt(prompt string) (string, error) {
 	if c.interactive() {
-		return tui.SecretInput(c.ctx, tui.Frame{Brand: "dots proxy", Title: prompt, Mode: "LOCAL CONFIG", Tone: tui.Yellow, Intro: "Ввод скрыт. Esc — отмена; Ctrl+L — очистить."}, "")
+		return tui.SecretInput(c.ctx, tui.Frame{Brand: "dots proxy", Title: prompt, Mode: "LOCAL CONFIG", Tone: tui.Yellow, Intro: "Ввод скрыт. Esc — отмена; Ctrl+L — очистить."})
 	}
 	// Явный протокол stdin нужен для скриптовой настройки.
 	fmt.Fprint(c.out, prompt)

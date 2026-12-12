@@ -7,9 +7,12 @@ if [[ -z "$creds_file" || -z "$brokers" || -z "$topic" ]]; then
   return 1
 fi
 
+setopt LOCAL_OPTIONS LOCAL_TRAPS
 local temp_dir
 temp_dir="$(mktemp -d)"
-trap "rm -rf '$temp_dir'" EXIT INT TERM
+trap "rm -rf -- ${(q)temp_dir}" EXIT
+trap "rm -rf -- ${(q)temp_dir}; return 130" INT
+trap "rm -rf -- ${(q)temp_dir}; return 143" TERM
 
 local ca_file="$temp_dir/ca.pem"
 local cert_file="$temp_dir/cert.pem"
