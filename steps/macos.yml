@@ -30,6 +30,10 @@
       command: scripts/ffwd-defaults.sh
       stdout: true
       stderr: true
+    - description: "Kitab как дефолтный PDF-вьюер"
+      command: scripts/kitab-defaults.sh
+      stdout: true
+      stderr: true
     - description: "Dimmer.app: затемнение белого экрана в темноте"
       command: scripts/dimmer-app.sh
       stdout: true

@@ -6,6 +6,8 @@ tap "homebrew-zathura/zathura"
 tap "openclaw/tap"
 tap "crmne/tap"
 tap "mstormer/tap"
+tap "t21dev/tap"
+tap "incoai/tap"
 
 # Основные системные пакеты
 brew "coreutils"
@@ -119,6 +121,7 @@ brew "acsandmann/tap/rift"
 brew "fastfetch"    
 brew "ffmpeg"    
 brew "pi-coding-agent"
+brew "incoai/tap/splash"
 
 # Дополнения для bat
 brew "bat-extras" 
@@ -139,4 +142,5 @@ cask "karabiner-elements"
 cask "duongductrong/snapzy/snapzy"
 cask "abue-ammar/tinycast/tinycast" # Native launcher; Option+A
 cask "mstormer/tap/ffwd" # Нативный аудио- и видеоплеер
+cask "t21dev/tap/kitab" # PDF/книги на Rust + GPUI (Metal) + MuPDF
 cask "openlogi"

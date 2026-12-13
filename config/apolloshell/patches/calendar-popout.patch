@@ -1,0 +1,544 @@
+diff --git a/Sources/ApolloShell/BarEdit.swift b/Sources/ApolloShell/BarEdit.swift
+index 9717780..dc06cd3 100644
+--- a/Sources/ApolloShell/BarEdit.swift
++++ b/Sources/ApolloShell/BarEdit.swift
+@@ -7,6 +7,7 @@ import SwiftUI
+ final class BarEdit {
+     static let shared = BarEdit()
+     static var endDashboard: () -> Void = {}
++    static var closePopouts: () -> Void = {}
+ 
+     private(set) var isOn = false
+     var selected: String?
+@@ -32,6 +33,7 @@ final class BarEdit {
+         guard !isOn, st.settings.features.bar else { return }
+         QAEdit.shared.done()
+         Self.endDashboard()
++        Self.closePopouts()
+         store = st
+         before = st.settings.bar.layout
+         selected = nil
+diff --git a/Sources/ApolloShell/Sidebar.swift b/Sources/ApolloShell/Sidebar.swift
+index 33d5922..fbb9c9d 100644
+--- a/Sources/ApolloShell/Sidebar.swift
++++ b/Sources/ApolloShell/Sidebar.swift
+@@ -128,6 +128,7 @@ final class Sidebar {
+                 self?.rebuild()
+             }
+         }
++        BarEdit.closePopouts = { [weak self] in self?.closeAllPopouts() }
+         // Andere Kante oder Fensterwache an/aus: Popouts zu (ihre Buehne
+         // haengt an der Kante), neu vermessen und die Wache benachrichtigen.
+         placementObservation = Task { [weak self, settings] in
+@@ -270,6 +271,12 @@ final class Sidebar {
+         }
+     }
+ 
++    private func closeAllPopouts() {
++        for bar in bars.values {
++            bar.closePopout()
++        }
++    }
++
+     /// Aufloesung oder Bildschirme geaendert, Aufwachen (ganzer Rechner oder
+     /// nur die Bildschirme), Space-Wechsel: neu verteilen, vermessen und,
+     /// falls eine Leiste sichtbar sein soll, aber weg ist, wieder nach vorne
+diff --git a/Sources/ApolloShell/SidebarContent.swift b/Sources/ApolloShell/SidebarContent.swift
+index 38b9e28..3155e85 100644
+--- a/Sources/ApolloShell/SidebarContent.swift
++++ b/Sources/ApolloShell/SidebarContent.swift
+@@ -40,6 +40,7 @@ struct SidebarContent: View {
+         .overlay(alignment: .topLeading) {
+             if let id = edit.dragging, let e = entries.first(where: { $0.id == id }) {
+                 BarModuleView(entry: e, context: context)
++                    .environment(\.barPreview, true)
+                     .modifier(EditGhost(at: CGPoint(x: edit.pointer.x - edit.grab.x, y: edit.pointer.y - edit.grab.y),
+                                         size: edit.held, out: edit.outside))
+             }
+@@ -160,11 +161,7 @@ struct BarModuleView: View {
+             SidebarDock(model: context.dock, options: options)
+                 .layoutValue(key: BarFlexible.self, value: true)
+         case .clock(let options):
+-            SidebarClock(model: context.clock, showIcon: options.showIcon, showDate: options.showDate,
+-                         twelveHour: options.twelveHour)
+-                // Klick oeffnet das Dashboard mit dem Kalender.
+-                .contentShape(.rect)
+-                .onTapGesture { context.onDashboard() }
++            ClockPopoutButton(id: entry.id, model: context.clock, options: options, fallback: context.onDashboard)
+         case .utilitiesButton:
+             SidebarIcon(help: String(localized: "Quick Actions"), action: context.onUtilities) {
+                 // Mit `icons/bar-utilities.png` im Theme steht dort dieses Bild.
+@@ -387,3 +384,61 @@ struct BluetoothRune: Shape {
+ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+ }
++
++private struct ClockPopoutButton: View {
++    let id: String
++    let model: SidebarClockModel
++    let options: BarClockOptions
++    let fallback: () -> Void
++    @Environment(StatusPopoutModel.self) private var popout: StatusPopoutModel?
++    @Environment(\.barSide) private var side
++    @Environment(\.barPreview) private var preview
++    @State private var hovering = false
++    @State private var frame: CGRect = .zero
++    @State private var token = UUID()
++
++    var body: some View {
++        let active = popout?.isOpen == true && popout?.shown == .calendar && popout?.activeCalendarID == id
++        let shape = side.isHorizontal ? AnyShape(Capsule()) : AnyShape(.rect(cornerRadius: 9))
++        Button {
++            if let popout {
++                let rect = popout.calendarFrames[id]?.rect ?? frame
++                if !rect.isEmpty { popout.onCalendarClick(id, rect) }
++            } else {
++                fallback()
++            }
++        } label: {
++            SidebarClock(model: model, showIcon: options.showIcon, showDate: options.showDate,
++                         twelveHour: options.twelveHour)
++                .padding(side.isHorizontal ? .horizontal : .vertical, side.isHorizontal ? 8 : 4)
++                .background(Color.primary.opacity(active || hovering ? 0.14 : 0), in: shape)
++                .contentShape(shape)
++        }
++        .buttonStyle(.plain)
++        .background {
++            if !preview {
++                HoverTracker { inside in
++                    let activeInside = inside && !BarEdit.shared.isOn
++                    hovering = activeInside
++                    let rect = popout?.calendarFrames[id]?.rect ?? frame
++                    if !rect.isEmpty || !activeInside {
++                        popout?.onCalendarHover(id, rect, activeInside)
++                    }
++                }
++            }
++        }
++        .animation(.easeOut(duration: 0.12), value: active || hovering)
++        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
++            guard !preview else { return }
++            frame = rect
++            popout?.calendarFrames[id] = CalendarAnchor(token: token, rect: rect)
++        }
++        .onDisappear {
++            guard !preview else { return }
++            if popout?.calendarFrames[id]?.token == token {
++                popout?.calendarFrames.removeValue(forKey: id)
++                popout?.onCalendarRemoved(id)
++            }
++        }
++    }
++}
+diff --git a/Sources/ApolloShell/StatusPopout.swift b/Sources/ApolloShell/StatusPopout.swift
+index 519a226..3fa0989 100644
+--- a/Sources/ApolloShell/StatusPopout.swift
++++ b/Sources/ApolloShell/StatusPopout.swift
+@@ -76,6 +76,9 @@ final class StatusPopout {
+         model.onStackToggle = { [weak self] st, fr in self?.stackToggle(st, fr) }
+         model.onPanelHover = { [weak self] inside in self?.panelHover(inside) }
+         model.onIconHover = { [weak self] kind, inside in self?.iconHover(kind, inside) }
++        model.onCalendarClick = { [weak self] id, rect in self?.calendarClicked(id, rect) }
++        model.onCalendarHover = { [weak self] id, rect, inside in self?.calendarHover(id, rect, inside) }
++        model.onCalendarRemoved = { [weak self] id in self?.calendarRemoved(id) }
+     }
+ 
+     private func hovered(_ key: String, _ inside: Bool) -> Bool {
+@@ -132,6 +135,62 @@ final class StatusPopout {
+         DispatchQueue.main.asyncAfter(deadline: .now() + (fast ? 0.05 : 0.15), execute: w)
+     }
+ 
++    private func calendarHover(_ id: String, _ rect: CGRect, _ inside: Bool) {
++        let key = "c:" + id
++        guard hovered(key, inside) else { return }
++        guard inside else { scheduleHoverClose(); return }
++        guard ShellFlags.features.popoutHover, !BarEdit.shared.isOn else { return }
++        hoverClose?.cancel()
++        if model.isOpen, !byHover || (model.shown == .calendar && model.activeCalendarID == id) { return }
++        let fast = model.isOpen
++        let w = DispatchWorkItem { [weak self] in
++            guard let self, self.over == key, !BarEdit.shared.isOn else { return }
++            let currentRect = self.model.calendarFrames[id]?.rect ?? rect
++            guard !currentRect.isEmpty else { return }
++            let anchor = self.along(currentRect)
++            self.model.setActiveCalendarID(id)
++            if self.model.isOpen {
++                withAnimation(StatusPopoutMotion.spatial) { self.model.show(.calendar, anchorY: anchor) }
++            } else {
++                self.open(.calendar, anchorY: anchor)
++            }
++            self.byHover = true
++        }
++        hoverOpen = w
++        DispatchQueue.main.asyncAfter(deadline: .now() + (fast ? 0.05 : 0.15), execute: w)
++    }
++
++    private func calendarClicked(_ id: String, _ rect: CGRect) {
++        guard !BarEdit.shared.isOn else { return }
++        let currentRect = model.calendarFrames[id]?.rect ?? rect
++        guard !currentRect.isEmpty else { return }
++        let anchor = along(currentRect)
++        hoverOpen?.cancel()
++        if model.isOpen {
++            if model.shown == .calendar, model.activeCalendarID == id {
++                if byHover { byHover = false } else { close() }
++            } else {
++                byHover = false
++                model.setActiveCalendarID(id)
++                withAnimation(StatusPopoutMotion.spatial) { model.show(.calendar, anchorY: anchor) }
++            }
++            return
++        }
++        byHover = false
++        model.setActiveCalendarID(id)
++        open(.calendar, anchorY: anchor)
++    }
++
++    private func calendarRemoved(_ id: String) {
++        if over == "c:" + id {
++            over = nil
++            hoverOpen?.cancel()
++        }
++        if model.isOpen, model.shown == .calendar, model.activeCalendarID == id {
++            close()
++        }
++    }
++
+     private func panelHover(_ inside: Bool) {
+         if inside { hoverClose?.cancel() } else { scheduleHoverClose() }
+     }
+@@ -288,9 +347,15 @@ final class StatusPopout {
+             // rechten Leistenkante, oben = 0.
+             if model.panelFrame.contains(inStage) { return }
+         }
++        if event.type == .rightMouseDown
++            || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
++            close()
++            return
++        }
+         // Auf ein Statussymbol: das erledigt dessen Knopf (zu oder wechseln).
+         // Sonst, auch im durchsichtigen Teil des breiten Fensters: zu.
+         let onIcon = model.iconFrames.values.contains { screenRect($0)?.contains(point) == true }
++            || model.calendarFrames.values.contains { screenRect($0.rect)?.contains(point) == true }
+         if !onIcon, !(model.shown == .stack && over != nil) { close() }
+     }
+ }
+diff --git a/Sources/ApolloShell/StatusPopoutModel.swift b/Sources/ApolloShell/StatusPopoutModel.swift
+index 3b077a9..9d8c39a 100644
+--- a/Sources/ApolloShell/StatusPopoutModel.swift
++++ b/Sources/ApolloShell/StatusPopoutModel.swift
+@@ -41,6 +41,11 @@ struct StatusPopoutBatteryInfo: Equatable {
+     var lowPowerMode: Bool
+ }
+ 
++struct CalendarAnchor {
++    let token: UUID
++    var rect: CGRect
++}
++
+ /// Zustand der Detailfenster neben der Statuskapsel: welches offen ist und
+ /// was darin steht.
+ ///
+@@ -62,13 +67,20 @@ final class StatusPopoutModel {
+     private(set) var bluetoothRead = false
+     /// `nil`: kein Akku.
+     private(set) var battery: StatusPopoutBatteryInfo?
++    private(set) var calendarNow = Date()
++    private(set) var calendarMonth = Date()
++    private(set) var activeCalendarID: String?
+ 
+     /// Wo die drei Symbole in der Leiste liegen, in Koordinaten der
+     /// Leisten-Ansicht (oben = 0). Nicht beobachtet: aendert sich bei jedem
+     /// Layout und soll keine Neuzeichnung ausloesen.
+     @ObservationIgnored var iconFrames: [StatusPopoutKind: CGRect] = [:]
++    @ObservationIgnored var calendarFrames: [String: CalendarAnchor] = [:]
+     /// Klick auf ein Statussymbol; setzt `StatusPopout`.
+     @ObservationIgnored var onIconClick: (StatusPopoutKind) -> Void = { _ in }
++    @ObservationIgnored var onCalendarClick: (String, CGRect) -> Void = { _, _ in }
++    @ObservationIgnored var onCalendarHover: (String, CGRect, Bool) -> Void = { _, _, _ in }
++    @ObservationIgnored var onCalendarRemoved: (String) -> Void = { _ in }
+     /// Nach "...-Einstellungen": das Fenster schliesst (Caelestia loest das
+     /// Popout dann ebenfalls ab).
+     @ObservationIgnored var onOpenedSettings: () -> Void = {}
+@@ -178,15 +190,24 @@ final class StatusPopoutModel {
+         if next != stack { stack = next }
+     }
+ 
++    func setActiveCalendarID(_ id: String?) {
++        if activeCalendarID != id { activeCalendarID = id }
++    }
++
+     func prepare(_ kind: StatusPopoutKind, anchorY: CGFloat) {
++        if kind != .calendar { activeCalendarID = nil }
++        if live, kind == .calendar { resetCalendarToToday() }
+         shown = kind
+         self.anchorY = anchorY
+     }
+ 
+     /// Oeffnen oder in-place wechseln: sofort lesen, dann alle 2 s.
+     func show(_ kind: StatusPopoutKind, anchorY: CGFloat) {
++        let enteringCalendar = live && kind == .calendar && (!isOpen || shown != .calendar)
++        if kind != .calendar { activeCalendarID = nil }
+         if live { StatusPopoutSound.use(kind == .sound) }
+         if live, kind == .wifi { nets.load() }
++        if enteringCalendar { resetCalendarToToday() }
+         shown = kind
+         self.anchorY = anchorY
+         isOpen = true
+@@ -198,6 +219,20 @@ final class StatusPopoutModel {
+         }
+     }
+ 
++    func stepCalendarMonth(_ offset: Int) {
++        let cal = Calendar.autoupdatingCurrent
++        let base = cal.dateInterval(of: .month, for: calendarMonth)?.start ?? calendarMonth
++        if let next = cal.date(byAdding: .month, value: offset, to: base) {
++            calendarMonth = next
++        }
++    }
++
++    func resetCalendarToToday() {
++        let now = Date()
++        calendarNow = now
++        calendarMonth = now
++    }
++
+     func hide() {
+         if live { StatusPopoutSound.use(false) }
+         isOpen = false
+@@ -217,6 +252,14 @@ final class StatusPopoutModel {
+         case .bluetooth where includingBluetooth: readBluetooth()
+         case .bluetooth: break
+         case .stack, .sound: break
++        case .calendar:
++            let now = Date()
++            let cal = Calendar.autoupdatingCurrent
++            if !cal.isDate(calendarNow, inSameDayAs: now) {
++                let onCurrentMonth = cal.isDate(calendarMonth, equalTo: calendarNow, toGranularity: .month)
++                calendarNow = now
++                if onCurrentMonth { calendarMonth = now }
++            }
+         }
+     }
+ 
+@@ -311,6 +354,7 @@ final class StatusPopoutModel {
+         case .battery: "com.apple.Battery-Settings.extension"
+         case .stack: ""
+         case .sound: "com.apple.Sound-Settings.extension"
++        case .calendar: ""
+         }
+         guard !pane.isEmpty else { return }
+         guard let url = URL(string: "x-apple.systempreferences:\(pane)") else { return }
+diff --git a/Sources/ApolloShell/StatusPopoutView.swift b/Sources/ApolloShell/StatusPopoutView.swift
+index f12fb82..51d9767 100644
+--- a/Sources/ApolloShell/StatusPopoutView.swift
++++ b/Sources/ApolloShell/StatusPopoutView.swift
+@@ -60,6 +60,7 @@ struct StatusPopoutContent: View {
+         case .battery: 270
+         case .stack: 300
+         case .sound: 300
++        case .calendar: 300
+         }
+     }
+ 
+@@ -74,6 +75,7 @@ struct StatusPopoutContent: View {
+                 case .battery: StatusPopoutBatteryView(model: model)
+                 case .stack: EmptyView()
+                 case .sound: StatusPopoutSoundView(model: model)
++                case .calendar: StatusPopoutCalendarView(model: model)
+                 }
+             }
+             .padding(16)
+@@ -586,3 +588,153 @@ private struct StatusPopoutNetworkRow: View {
+         .help(failed ? String(localized: "Not in range or could not join") : String(localized: "Join"))
+     }
+ }
++
++// MARK: - Calendar
++
++private struct StatusPopoutCalendarView: View {
++    let model: StatusPopoutModel
++    @Environment(\.shellStyle) private var style
++
++    var body: some View {
++        let calendar = Calendar.autoupdatingCurrent
++        let weeks = CalendarMonth.fixedWeeks(for: model.calendarMonth, today: model.calendarNow, calendar: calendar)
++        let weekdays = CalendarMonth.weekdaySymbols(calendar: calendar).map(Self.capitalizeFirst)
++        let isCurrentMonth = calendar.isDate(model.calendarMonth, equalTo: model.calendarNow, toGranularity: .month)
++
++        HStack(alignment: .center, spacing: 6) {
++            VStack(alignment: .leading, spacing: 2) {
++                Text(Self.monthTitle(model.calendarMonth, calendar: calendar))
++                    .font(style.font(size: 15, weight: .semibold))
++                    .lineLimit(1)
++                    .minimumScaleFactor(0.85)
++                Text(Self.todaySubtitle(model.calendarNow, calendar: calendar))
++                    .font(style.font(size: 11))
++                    .foregroundStyle(.secondary)
++                    .lineLimit(1)
++            }
++            Spacer(minLength: 4)
++            if !isCurrentMonth {
++                CalendarTodayButton { model.resetCalendarToToday() }
++            }
++            CalendarNavButton(symbol: "chevron.left", help: "Previous Month") {
++                model.stepCalendarMonth(-1)
++            }
++            CalendarNavButton(symbol: "chevron.right", help: "Next Month") {
++                model.stepCalendarMonth(1)
++            }
++        }
++
++        StatusPopoutCard {
++            Grid(horizontalSpacing: 2, verticalSpacing: 4) {
++                GridRow {
++                    ForEach(Array(weekdays.enumerated()), id: \.offset) { col, symbol in
++                        let weekend = weeks.first.flatMap { col < $0.count ? calendar.isDateInWeekend($0[col].date) : nil } ?? false
++                        Text(symbol)
++                            .font(style.font(size: 11, weight: .semibold))
++                            .foregroundStyle(weekend ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
++                            .frame(maxWidth: .infinity)
++                    }
++                }
++                Divider()
++                    .opacity(0.35)
++                    .gridCellUnsizedAxes(.horizontal)
++                ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
++                    GridRow {
++                        ForEach(week, id: \.self) { day in
++                            let weekend = calendar.isDateInWeekend(day.date)
++                            Text("\(day.day)")
++                                .font(style.font(size: 12, weight: day.isToday ? .bold : .medium))
++                                .monospacedDigit()
++                                .foregroundStyle(
++                                    day.isToday
++                                        ? AnyShapeStyle(style.onAccent)
++                                        : day.inMonth
++                                            ? AnyShapeStyle(weekend ? Color.primary.opacity(0.68) : Color.primary)
++                                            : AnyShapeStyle(Color.secondary.opacity(0.36))
++                                )
++                                .frame(width: 28, height: 28)
++                                .background {
++                                    if day.isToday {
++                                        Circle()
++                                            .fill(style.accentFill)
++                                            .shadow(color: style.accent.opacity(0.28), radius: 4)
++                                    }
++                                }
++                                .frame(maxWidth: .infinity)
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    private static func capitalizeFirst(_ s: String) -> String {
++        guard let first = s.first else { return s }
++        return first.uppercased() + s.dropFirst()
++    }
++
++    private static func monthTitle(_ date: Date, calendar: Calendar) -> String {
++        let month = calendar.component(.month, from: date)
++        let year = calendar.component(.year, from: date)
++        let symbols = calendar.standaloneMonthSymbols
++        guard month >= 1, month <= symbols.count else {
++            return date.formatted(.dateTime.month(.wide).year())
++        }
++        return "\(capitalizeFirst(symbols[month - 1])) \(year)"
++    }
++
++    private static func todaySubtitle(_ date: Date, calendar: Calendar) -> String {
++        let locale = calendar.locale ?? .autoupdatingCurrent
++        let text = date.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(locale))
++        return capitalizeFirst(text)
++    }
++}
++
++private struct CalendarNavButton: View {
++    let symbol: String
++    let help: LocalizedStringKey
++    let action: () -> Void
++    @State private var hovering = false
++    @Environment(\.shellStyle) private var style
++
++    var body: some View {
++        Button(action: action) {
++            Image(systemName: symbol)
++                .font(style.font(size: 11, weight: .semibold))
++                .foregroundStyle(hovering ? .primary : .secondary)
++                .frame(width: 24, height: 24)
++                .background(Color.primary.opacity(hovering ? 0.14 : 0.06), in: .circle)
++                .contentShape(.circle)
++        }
++        .buttonStyle(.plain)
++        .background(HoverTracker { hovering = $0 })
++        .animation(StatusPopoutMotion.fadeOut, value: hovering)
++        .help(help)
++        .accessibilityLabel(help)
++    }
++}
++
++private struct CalendarTodayButton: View {
++    let action: () -> Void
++    @State private var hovering = false
++    @Environment(\.shellStyle) private var style
++
++    var body: some View {
++        Button(action: action) {
++            Text("Today")
++                .font(style.font(size: 11, weight: .medium))
++                .foregroundStyle(hovering ? AnyShapeStyle(style.onAccent) : AnyShapeStyle(style.accent))
++                .padding(.horizontal, 8)
++                .frame(height: 24)
++                .background(
++                    hovering ? AnyShapeStyle(style.accent) : AnyShapeStyle(style.accent.opacity(0.16)),
++                    in: .capsule
++                )
++                .contentShape(.capsule)
++        }
++        .buttonStyle(.plain)
++        .background(HoverTracker { hovering = $0 })
++        .animation(StatusPopoutMotion.fadeOut, value: hovering)
++        .help("Back to Today")
++    }
++}
+diff --git a/Sources/ApolloShellCore/CalendarMonth.swift b/Sources/ApolloShellCore/CalendarMonth.swift
+index 08d085d..c80eaf2 100644
+--- a/Sources/ApolloShellCore/CalendarMonth.swift
++++ b/Sources/ApolloShellCore/CalendarMonth.swift
+@@ -13,13 +13,21 @@ public struct CalendarDay: Hashable, Sendable {
+ /// whole weeks, the first weekday comes from the calendar (Monday for us).
+ public enum CalendarMonth {
+     public static func weeks(for month: Date, today: Date, calendar: Calendar) -> [[CalendarDay]] {
++        buildWeeks(for: month, today: today, calendar: calendar, minimumRows: 0)
++    }
++
++    public static func fixedWeeks(for month: Date, today: Date, calendar: Calendar, rows: Int = 6) -> [[CalendarDay]] {
++        buildWeeks(for: month, today: today, calendar: calendar, minimumRows: rows)
++    }
++
++    private static func buildWeeks(for month: Date, today: Date, calendar: Calendar, minimumRows: Int) -> [[CalendarDay]] {
+         guard let interval = calendar.dateInterval(of: .month, for: month),
+               let daysInMonth = calendar.range(of: .day, in: .month, for: month)?.count
+         else { return [] }
+         let start = interval.start
+         let weekday = calendar.component(.weekday, from: start)
+         let offset = (weekday - calendar.firstWeekday + 7) % 7
+-        let weekCount = (offset + daysInMonth + 6) / 7
++        let weekCount = max(minimumRows, (offset + daysInMonth + 6) / 7)
+         guard let gridStart = calendar.date(byAdding: .day, value: -offset, to: start) else { return [] }
+ 
+         return (0..<weekCount).map { week in
+diff --git a/Sources/ApolloShellCore/StatusPopoutLogic.swift b/Sources/ApolloShellCore/StatusPopoutLogic.swift
+index de5dad4..495b06f 100644
+--- a/Sources/ApolloShellCore/StatusPopoutLogic.swift
++++ b/Sources/ApolloShellCore/StatusPopoutLogic.swift
+@@ -8,6 +8,7 @@ public enum StatusPopoutKind: String, CaseIterable, Sendable {
+     case battery
+     case stack
+     case sound
++    case calendar
+ }
+ 
+ /// WLAN-Signal in Worte und Balken fassen.

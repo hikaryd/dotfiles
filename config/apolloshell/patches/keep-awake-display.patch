@@ -1,0 +1,64 @@
+diff --git a/Sources/ApolloShell/UtilitiesModel.swift b/Sources/ApolloShell/UtilitiesModel.swift
+--- a/Sources/ApolloShell/UtilitiesModel.swift
++++ b/Sources/ApolloShell/UtilitiesModel.swift
+@@ -494,32 +494,48 @@ final class UtilitiesModel {
+ 
+ /// Eine IOKit-Energiezusicherung "kein Ruhezustand bei Untaetigkeit" (wie
+-/// `caffeinate -i`: der Mac bleibt wach, der Bildschirm darf ausgehen).
++/// `caffeinate -di`: der Mac und der Bildschirm bleiben wach).
+ ///
+ /// Lebt genau so lange wie dieses Objekt. So kann sie nicht haengen bleiben:
+ /// Ausschalten, das Modell verschwindet, die App endet - jedes Mal geht sie
+ /// mit (beim Beenden raeumt macOS Zusicherungen des Prozesses ohnehin ab).
+ final class PowerAssertion {
+     struct Failure: Error {
+         let code: IOReturn
+     }
+ 
+-    private let id: IOPMAssertionID
++    private let ids: [IOPMAssertionID]
+ 
+     init(reason: String) throws(Failure) {
+-        var id = IOPMAssertionID(0)
+-        let result = IOPMAssertionCreateWithName(
+-            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+-            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+-            reason as CFString,
+-            &id
+-        )
+-        guard result == kIOReturnSuccess else { throw Failure(code: result) }
+-        self.id = id
++        let types = [
++            kIOPMAssertionTypePreventUserIdleSystemSleep,
++            kIOPMAssertionTypePreventUserIdleDisplaySleep,
++        ]
++        var created: [IOPMAssertionID] = []
++        created.reserveCapacity(types.count)
++        for type in types {
++            var id = IOPMAssertionID(0)
++            let result = IOPMAssertionCreateWithName(
++                type as CFString,
++                IOPMAssertionLevel(kIOPMAssertionLevelOn),
++                reason as CFString,
++                &id
++            )
++            guard result == kIOReturnSuccess else {
++                for acquired in created {
++                    IOPMAssertionRelease(acquired)
++                }
++                throw Failure(code: result)
++            }
++            created.append(id)
++        }
++        self.ids = created
+     }
+ 
+     deinit {
+-        IOPMAssertionRelease(id)
++        for id in ids {
++            IOPMAssertionRelease(id)
++        }
+     }
+ }
+ 
+ /// Stummschaltung des Standard-Eingangs ueber CoreAudio.

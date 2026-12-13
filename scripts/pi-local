@@ -1,71 +1,264 @@
 #!/usr/bin/env bash
-# pi on a local Qwen4 (Strata Unsloth UD-IQ4_XS, streamed on Metal). Set up once online with:
-#   strata launch --family qwen4-35b-a3b --model ud-iq4_xs --context 64k --vision off --mtp off \
-#     --set conversation-cache-mib=0 --set expert-cache=64 \
-#     --set STRATA_METAL_KEEP_FREE_GB=10 --set STRATA_METAL_WIRE_ARENA=0 \
-#     --tune skip --access local --port 9939 --save-preset pi --no-tui --yes
+# pi on local Qwen4-35B-A3B via Splash (Metal, DFlash2, NVFP4 KV, 128K, 13G cap).
+# Offline weights live in ~/.local/share/pi-local/models/qwen4-35b-a3b/{UD-IQ4_XS,dflash2}.
 set -euo pipefail
 
 # Absolute path: shells alias pi to this script, and the Nushell bridge puts that alias first in PATH.
 real_pi=/opt/homebrew/bin/pi
+splash_bin=/opt/homebrew/bin/splash
 case ${1-} in
 install | remove | uninstall | update | list | config | auth | mcp | -h | --help | -v | --version) exec "$real_pi" "$@" ;;
 esac
 
-url=http://127.0.0.1:9939
-up() { curl -fsS --noproxy '*' "$url/health" >/dev/null 2>&1; }
+port=9939
+url=http://127.0.0.1:$port
+model_root=$HOME/.local/share/pi-local/models/qwen4-35b-a3b
+model_file=$model_root/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+draft_dir=$model_root/dflash2
 
-# Serialize Strata start/stop via lifecycle.lock (FD 8) and track live sessions via kernel flock on FD 9.
+up() { curl -fsS --noproxy '*' --connect-timeout 2 --max-time 5 "$url/ready" >/dev/null 2>&1; }
+
+# Serialize Splash start/stop via lifecycle.lock (FD 8) and track live sessions via kernel flock on FD 9.
 state_dir=$HOME/.local/state/pi-local
 sessions_dir=$state_dir/sessions
 lifecycle_lock=$state_dir/lifecycle.lock
+pid_file=$state_dir/splash.pid
 mkdir -p "$sessions_dir"
 session_file=$sessions_dir/$$
 registered=0
+has_lifecycle_lock=0
+
+proc_lstart() {
+  local raw
+  raw=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null || true)
+  printf '%s\n' "$raw" | sed 's/^ *//;s/ *$//'
+}
+
+same_proc() {
+  local pid=$1 expected=$2 cur
+  [ -n "$pid" ] && [ -n "$expected" ] || return 1
+  cur=$(proc_lstart "$pid")
+  [ -n "$cur" ] && [ "$cur" = "$expected" ]
+}
+
+pgrp_has_splash() {
+  local pid=$1 cmds
+  [ -n "$pid" ] || return 1
+  cmds=$(LC_ALL=C ps -axo pgid=,command= 2>/dev/null | awk -v g="$pid" '$1 == g { $1=""; print }' || true)
+  case $cmds in
+  *splash*) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+stop_server() {
+  [ -f "$pid_file" ] || return 0
+  local pid="" lstart="" cmd="" matched=0 i
+  IFS=$'\t' read -r pid lstart <"$pid_file" || true
+  if same_proc "$pid" "$lstart"; then
+    cmd=$(LC_ALL=C ps -o command= -p "$pid" 2>/dev/null || true)
+    case $cmd in
+    *splash* | *perl*) matched=1 ;;
+    esac
+  elif pgrp_has_splash "$pid"; then
+    matched=1
+  fi
+  if [ "$matched" -eq 1 ]; then
+    if same_proc "$pid" "$lstart"; then
+      kill -TERM "$pid" 2>/dev/null || true
+    else
+      kill -TERM -- "-$pid" 2>/dev/null || true
+    fi
+    local pgrp_termed=0
+    for i in $(seq 100); do
+      if same_proc "$pid" "$lstart"; then
+        sleep 0.25
+      elif pgrp_has_splash "$pid"; then
+        if [ "$pgrp_termed" -eq 0 ]; then
+          kill -TERM -- "-$pid" 2>/dev/null || true
+          pgrp_termed=1
+        fi
+        sleep 0.25
+      else
+        break
+      fi
+    done
+    if same_proc "$pid" "$lstart" || pgrp_has_splash "$pid"; then
+      kill -KILL -- "-$pid" "$pid" 2>/dev/null || true
+      for i in $(seq 60); do
+        same_proc "$pid" "$lstart" || pgrp_has_splash "$pid" || break
+        sleep 0.25
+      done
+    fi
+    if same_proc "$pid" "$lstart" || pgrp_has_splash "$pid"; then
+      return 1
+    fi
+  fi
+  rm -f "$pid_file"
+}
 
 # Any exit, terminal close included, gives back the model's RAM unless another pi-local session still uses it.
 cleanup() {
   trap '' HUP TERM INT
   set +e
-  exec 8>&- 2>/dev/null
-  [ "$registered" -eq 1 ] || return 0
-  exec 8>"$lifecycle_lock" && /usr/bin/lockf -s 8
-  exec 9>&- 2>/dev/null
-  rm -f "$session_file"
-  local f alive=0
-  for f in "$sessions_dir"/*; do
-    [ -f "$f" ] || continue
-    if /usr/bin/lockf -k -s -t 0 "$f" true 8>&-; then
-      rm -f "$f"
-    else
-      alive=1
+  if [ "$registered" -eq 1 ]; then
+    if [ "$has_lifecycle_lock" -eq 0 ]; then
+      exec 8>"$lifecycle_lock" && /usr/bin/lockf -s 8 && has_lifecycle_lock=1
     fi
-  done
-  [ "$alive" -eq 0 ] && strata launch --preset pi --stop >/dev/null 2>&1 8>&-
-  exec 8>&- 2>/dev/null
+    exec 9>&- 2>/dev/null
+    rm -f "$session_file"
+    local f alive=0
+    for f in "$sessions_dir"/*; do
+      [ -f "$f" ] || continue
+      if /usr/bin/lockf -k -s -t 0 "$f" true 8>&-; then
+        rm -f "$f"
+      else
+        alive=1
+      fi
+    done
+    [ "$alive" -eq 0 ] && stop_server
+  fi
+  if [ "$has_lifecycle_lock" -eq 1 ]; then
+    has_lifecycle_lock=0
+    exec 8>&- 2>/dev/null
+  fi
   :
 }
 trap cleanup EXIT
 
-# Trap Ctrl+C only while starting/waiting on Strata; interactive pi handles SIGINT itself.
+# Trap INT/HUP/TERM during startup so bash waits for the atomic perl handoff before running cleanup().
 trap 'exit 130' INT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
 exec 8>"$lifecycle_lock"
 /usr/bin/lockf -s 8
+has_lifecycle_lock=1
 exec 9>"$session_file"
 /usr/bin/lockf -s 9
 registered=1
 
 if ! up; then
+  stop_server || { echo "pi-local: предыдущий процесс Splash не остановился" >&2; exit 1; }
+  [ -x "$splash_bin" ] || { echo "pi-local: не найден $splash_bin (brew install incoai/tap/splash)" >&2; exit 1; }
+  [ -f "$model_file" ] || { echo "pi-local: не найдена модель $model_file" >&2; exit 1; }
+  [ -d "$draft_dir" ] || { echo "pi-local: не найден drafter $draft_dir" >&2; exit 1; }
   log=$HOME/Library/Logs/pi-local.log
-  strata launch --preset pi --no-tui --yes >"$log" 2>&1 8>&- 9>&- || { tail -20 "$log" >&2; exit 1; }
-  for _ in $(seq 300); do up && break; sleep 1; done
-  up || { echo "pi-local: Strata не поднялась, лог $log" >&2; exit 1; }
+  mkdir -p "$(dirname "$log")"
+  # Detach Splash into its own session (Ctrl+C in pi must not hit it) and commit pid_file before exec.
+  start_info=$(/usr/bin/perl -MPOSIX -e '
+    my ($pid_file, $log, @cmd) = @ARGV;
+    local $SIG{INT} = "IGNORE";
+    local $SIG{TERM} = "IGNORE";
+    local $SIG{HUP} = "IGNORE";
+    local $SIG{PIPE} = "IGNORE";
+    pipe(my $r, my $w) or die "pipe: $!\n";
+    my $p = fork();
+    die "fork: $!\n" unless defined $p;
+    if (!$p) {
+      close $w;
+      POSIX::setsid() > 0 or POSIX::_exit(1);
+      $SIG{INT} = $SIG{TERM} = $SIG{HUP} = $SIG{PIPE} = "DEFAULT";
+      my $buf = "";
+      sysread($r, $buf, 1);
+      close $r;
+      POSIX::_exit(0) if $buf ne "1";
+      open STDIN, "<", "/dev/null" or POSIX::_exit(1);
+      open STDOUT, ">", $log or POSIX::_exit(1);
+      open STDERR, ">&", \*STDOUT or POSIX::_exit(1);
+      exec @cmd or POSIX::_exit(127);
+    }
+    close $r;
+    if (waitpid($p, POSIX::WNOHANG()) != 0) {
+      close $w;
+      die "child exited before handoff\n";
+    }
+    local $ENV{TZ} = "UTC";
+    local $ENV{LC_ALL} = "C";
+    my $lstart = `ps -o lstart= -p $p 2>/dev/null`;
+    $lstart =~ s/^\s+|\s+$//g;
+    if (!$lstart || waitpid($p, POSIX::WNOHANG()) != 0) {
+      close $w;
+      waitpid($p, 0);
+      die "failed to read child lstart\n";
+    }
+    my $tmp = "$pid_file.$$";
+    open my $fh, ">", $tmp or do { close $w; waitpid($p, 0); die "open $tmp: $!\n"; };
+    print $fh "$p\t$lstart\n";
+    close $fh or do { unlink $tmp; close $w; waitpid($p, 0); die "close $tmp: $!\n"; };
+    rename($tmp, $pid_file) or do { unlink $tmp; close $w; waitpid($p, 0); die "rename: $!\n"; };
+    if ((syswrite($w, "1", 1) // 0) != 1) {
+      unlink $pid_file;
+      close $w;
+      waitpid($p, 0);
+      die "handoff write failed\n";
+    }
+    close $w;
+    print "$p\t$lstart\n";
+  ' "$pid_file" "$log" "$splash_bin" serve \
+    --model local/qwen4 \
+    --served-model-name qwen4 \
+    --model-dir "$model_file" \
+    --draft-model "$draft_dir" \
+    --offline \
+    --language-only \
+    --kv-format nvfp4 \
+    --max-context 128K \
+    --max-memory 13G \
+    --max-concurrent-requests 1 \
+    --default-reasoning-effort xhigh \
+    --idle-release off \
+    --host 127.0.0.1 \
+    --port "$port" \
+    --no-webui 8>&- 9>&-)
+  IFS=$'\t' read -r pid lstart <<<"$start_info"
+  for _ in $(seq 300); do
+    up && break
+    same_proc "$pid" "$lstart" || { tail -20 "$log" >&2; exit 1; }
+    sleep 1
+  done
+  up || { echo "pi-local: Splash не поднялась, лог $log" >&2; tail -20 "$log" >&2; exit 1; }
 fi
+has_lifecycle_lock=0
 exec 8>&-
-trap - INT
+trap - INT HUP TERM
 
 # pi's HTTP client proxies loopback too unless NO_PROXY exempts it.
 export NO_PROXY=127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY} no_proxy=127.0.0.1,localhost${no_proxy:+,$no_proxy}
+model_arg=local/qwen4
+resuming=0
+agent_dir=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}
+expect_agent_dir=0
+for arg in "$@"; do
+  if [ "$expect_agent_dir" -eq 1 ]; then
+    agent_dir=$arg
+    expect_agent_dir=0
+    continue
+  fi
+  case $arg in
+  --) break ;;
+  --agent-dir) expect_agent_dir=1 ;;
+  --agent-dir=*) agent_dir=${arg#--agent-dir=} ;;
+  -c | --continue | -r | --resume | --session | --session=* | --session-id | --session-id=* | --fork | --fork=*) resuming=1 ;;
+  esac
+done
+has_thinking_default() {
+  /usr/bin/perl -MJSON::PP -e '
+    for my $f (@ARGV) {
+      next unless -f $f;
+      open my $fh, "<", $f or next;
+      local $/;
+      my $d = eval { JSON::PP::decode_json(<$fh>) };
+      next unless ref($d) eq "HASH";
+      exit 0 if defined $d->{defaultThinkingLevel} && length $d->{defaultThinkingLevel};
+      my $m = $d->{modelThinkingLevels};
+      exit 0 if ref($m) eq "HASH" && defined $m->{"local/qwen4"} && length $m->{"local/qwen4"};
+    }
+    exit 1;
+  ' "$agent_dir/settings.json" "$PWD/.pi/settings.json" 2>/dev/null
+}
+if [ "$resuming" -eq 0 ] && ! has_thinking_default; then
+  model_arg=local/qwen4:xhigh
+fi
 status=0
-"$real_pi" --offline --model local/qwen4 --no-skills "$@" 9>&- || status=$?
+"$real_pi" --offline --model "$model_arg" --no-skills "$@" 9>&- || status=$?
 exit "$status"

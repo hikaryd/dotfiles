@@ -5,8 +5,17 @@ set -euo pipefail
 BASEDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="https://github.com/Silvertree2010/ApolloShell.git"
 COMMIT="667cbb598e8fffbb9e41c8e03dfce2422f0c7c0a"
-PATCH="$BASEDIR/config/apolloshell/patches/rift-notch.patch"
+PATCH_DIR="$BASEDIR/config/apolloshell/patches"
 CONFIG_DIR="$BASEDIR/config/apolloshell"
+
+PATCHES=()
+while IFS= read -r p; do
+    PATCHES+=("$p")
+done < <(LC_ALL=C find "$PATCH_DIR" -maxdepth 1 -type f -name '*.patch' | LC_ALL=C sort)
+if ((${#PATCHES[@]} == 0)); then
+    echo "apolloshell-install: не найдены патчи в $PATCH_DIR" >&2
+    exit 1
+fi
 
 APP="$HOME/Applications/ApolloShell.app"
 SUPPORT="$HOME/Library/Application Support/ApolloShell"
@@ -40,7 +49,14 @@ else
     echo "apolloshell-install: нет сертификата 'Launcher Local Signing', подпись ad-hoc (доступность придётся переподтверждать после пересборки)" >&2
 fi
 
-STAMP="$(printf '%s\n%s\n' "$COMMIT" "$IDENTITY" | cat - "$PATCH" "$0" | shasum -a 256 | awk '{print $1}')"
+STAMP="$({
+    printf '%s\n%s\n' "$COMMIT" "$IDENTITY"
+    for patch in "${PATCHES[@]}"; do
+        printf 'patch:%s\n' "$(basename "$patch")"
+        cat "$patch"
+    done
+    cat "$0"
+} | shasum -a 256 | awk '{print $1}')"
 
 stop_apolloshell() {
     pkill -TERM -x -U "$(id -u)" ApolloShell 2>/dev/null || true
@@ -91,7 +107,9 @@ if [[ "$FORCE_BUILD" == 1 || ! -x "$APP/Contents/MacOS/ApolloShell" || ! -f "$ST
         echo "apolloshell-install: неожиданный коммит после checkout" >&2
         exit 1
     }
-    git -C "$tmp/src" apply "$PATCH"
+    for patch in "${PATCHES[@]}"; do
+        git -C "$tmp/src" apply "$patch"
+    done
 
     sdk="/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
     [[ -d "$sdk" ]] || sdk="$(xcrun --show-sdk-path)"
