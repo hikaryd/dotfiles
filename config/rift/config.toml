@@ -57,11 +57,24 @@ drag_swap_fraction = 0.1
 preview = false
 
 [virtual_workspaces]
+mode = "global"
 enabled = true
 default_workspace_count = 9
 auto_assign_windows = true
 preserve_focus_per_workspace = true
 workspace_names = ["1", "2", "3", "4", "e", "q", "t", "w", "d"]
+
+workspace_rules = [
+  { workspace = "2", display = ["21546C19-2B99-4411-B1C5-5B439398399B", "24G2W1G3-", "right"] },
+  { workspace = "3", display = ["21546C19-2B99-4411-B1C5-5B439398399B", "24G2W1G3-", "right"] },
+  { workspace = "w", display = ["21546C19-2B99-4411-B1C5-5B439398399B", "24G2W1G3-", "right"] },
+  { workspace = "1", display = ["A186CC93-796D-4F8D-9D05-A779FF71B163", "M34E7R-N", "left"] },
+  { workspace = "4", display = ["A186CC93-796D-4F8D-9D05-A779FF71B163", "M34E7R-N", "left"] },
+  { workspace = "e", display = ["A186CC93-796D-4F8D-9D05-A779FF71B163", "M34E7R-N", "left"] },
+  { workspace = "q", display = ["A186CC93-796D-4F8D-9D05-A779FF71B163", "M34E7R-N", "left"] },
+  { workspace = "t", display = ["A186CC93-796D-4F8D-9D05-A779FF71B163", "M34E7R-N", "left"] },
+  { workspace = "d", display = ["A186CC93-796D-4F8D-9D05-A779FF71B163", "M34E7R-N", "left"] },
+]
 
 app_rules = [
   # Floating: настройки браузеров
