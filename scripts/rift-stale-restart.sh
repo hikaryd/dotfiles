@@ -21,9 +21,11 @@ stale() {
       n*) path=${line#n}; break ;;
     esac
   done < <(/usr/sbin/lsof -a -p "$1" -d txt -Fin 2>/dev/null)
-  [[ -n $inode ]] || return 1
+  local current
+  current=$(stat -L -f %i "$exe" 2>/dev/null)
+  [[ -n $inode && -n $current ]] || return 1
   [[ -e $path ]] || return 0
-  [[ $inode != "$(stat -L -f %i "$exe" 2>/dev/null)" ]]
+  [[ $inode != "$current" ]]
 }
 
 # Ждём, пока brew переключит opt-ссылку: до этого старый rift ещё «актуален».
