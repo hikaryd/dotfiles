@@ -8,6 +8,10 @@
       path: config/rift/config.toml
       create: true
       force: true
+    ~/.config/dots/rift-stale-restart.sh:
+      path: scripts/rift-stale-restart.sh
+      create: true
+      force: false
     ~/Library/Application Support/ApolloShell/themes/VesperGlass.css:
       path: config/apolloshell/themes/VesperGlass.css
       create: true
@@ -48,6 +52,10 @@
       stderr: true
     - description: "Еженедельная очистка кэша Rust (cargo-sweep)"
       command: bash scripts/rust-cache-prune-schedule.sh
+      stdout: true
+      stderr: true
+    - description: "Перезапуск rift после brew upgrade (иначе умирают клики)"
+      command: test "$HOME/.config/dots/rift-stale-restart.sh" -ef scripts/rift-stale-restart.sh && bash scripts/rift-stale-restart-schedule.sh
       stdout: true
       stderr: true
     - description: "Повтор клавиш вместо меню акцентов"
