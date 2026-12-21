@@ -1,7 +1,6 @@
 # Taps
 tap "acsandmann/tap"
 tap "duongductrong/snapzy", "https://github.com/duongductrong/Snapzy"
-tap "abue-ammar/tinycast"
 tap "homebrew-zathura/zathura"
 tap "openclaw/tap"
 tap "crmne/tap"
@@ -142,7 +141,7 @@ cask "font-ibm-plex-mono"
 cask "mos"       
 cask "karabiner-elements"
 cask "duongductrong/snapzy/snapzy"
-cask "abue-ammar/tinycast/tinycast" # Native launcher; Option+A
+cask "tinycast" # Native launcher; Option+A
 cask "mstormer/tap/ffwd" # Нативный аудио- и видеоплеер
 cask "t21dev/tap/kitab" # PDF/книги на Rust + GPUI (Metal) + MuPDF
 cask "openlogi"
