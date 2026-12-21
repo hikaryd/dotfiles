@@ -71,6 +71,15 @@
       path: config/yazi/flavors/ayu-dark.yazi/tmtheme.xml
       create: true
       force: true
+    # Cargo
+    ~/.cargo/config.toml:
+      path: config/cargo/config.toml
+      create: true
+      force: true
+    ~/.local/bin/rust-cache-prune:
+      path: scripts/rust-cache-prune
+      create: true
+      force: true
 - shell:
     - command: bash scripts/claude-statusbar-install.sh
       description: Статусбар Claude во всех профилях

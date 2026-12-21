@@ -42,3 +42,15 @@
       description: xtop из Git
       stdout: true
       stderr: true
+    - command: |
+        if ! command -v cargo >/dev/null 2>&1 && [[ -f "$HOME/.cargo/env" ]]; then
+          source "$HOME/.cargo/env"
+        fi
+        if ! command -v cargo >/dev/null 2>&1; then
+          echo "cargo недоступен после установки Rust, cargo-sweep не поставить" >&2
+          exit 1
+        fi
+        cargo install --locked cargo-sweep
+      description: cargo-sweep из crates.io
+      stdout: true
+      stderr: true

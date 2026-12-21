@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+import argparse
+import errno
+import fcntl
+import json
+import os
+import pwd
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+UID = os.getuid()
+MAX_DEPTH = 5
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    ".scratch",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "__pycache__",
+    "dist",
+    "build",
+    ".next",
+    ".turbo",
+}
+PROFILE_SKIP_DIRS = {"deps", "build", "incremental", ".fingerprint", "doc", "examples", "tmp"}
+LOCK_NAMES = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+
+_active_proc = None
+_stop_signal = 0
+
+
+def _terminate_proc_group(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=3)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _handle_signal(signum, _frame):
+    global _stop_signal
+    _stop_signal = signum
+    proc = _active_proc
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signum)
+        except OSError:
+            pass
+
+
+def real_home():
+    home = Path(pwd.getpwuid(UID).pw_dir)
+    if not home.is_absolute():
+        raise SystemExit(f"rust-cache-prune: invalid login home: {home}")
+    return home
+
+
+def find_bin(home, name):
+    preferred = home / ".cargo/bin" / name
+    if preferred.is_file() and os.access(preferred, os.X_OK):
+        return str(preferred)
+    return shutil.which(name)
+
+
+def discover_projects(root):
+    projects = []
+    errors = []
+
+    def walk(cur, depth):
+        if _stop_signal:
+            return
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except PermissionError as exc:
+            errors.append(f"rust-cache-prune: permission denied reading {cur}: {exc.strerror}")
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            errors.append(f"rust-cache-prune: cannot scan {cur}: {exc.strerror}")
+            return
+
+        has_manifest = False
+        has_target = False
+        subdirs = []
+        for entry in entries:
+            name = entry.name
+            if name == "Cargo.toml":
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        has_manifest = True
+                except OSError:
+                    pass
+                continue
+            if name == "target":
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        has_target = True
+                except OSError:
+                    pass
+                continue
+            if name in SKIP_DIRS or (name.startswith(".") and name != ".worktrees"):
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    subdirs.append(Path(entry.path))
+            except OSError:
+                continue
+
+        if has_manifest and has_target:
+            projects.append(cur)
+
+        if depth < MAX_DEPTH:
+            for sub in sorted(subdirs):
+                walk(sub, depth + 1)
+
+    walk(root, 0)
+    return projects, errors
+
+
+def run_managed(cmd, *, env=None):
+    global _active_proc
+    if _stop_signal:
+        return None, ""
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    _active_proc = proc
+    try:
+        if _stop_signal:
+            _terminate_proc_group(proc)
+        out, _ = proc.communicate()
+        return proc.returncode, out
+    except BaseException:
+        _terminate_proc_group(proc)
+        raise
+    finally:
+        if _active_proc is proc:
+            _active_proc = None
+        if proc.poll() is None:
+            _terminate_proc_group(proc)
+
+
+def resolve_target_directory(cargo_bin, project, env):
+    rc, out = run_managed(
+        [
+            cargo_bin,
+            "metadata",
+            "--manifest-path",
+            str(project / "Cargo.toml"),
+            "--no-deps",
+            "--format-version",
+            "1",
+        ],
+        env=env,
+    )
+    if rc is None:
+        return None, None
+    if rc != 0:
+        return None, f"rust-cache-prune: cargo metadata failed for {project} (exit {rc})"
+    try:
+        # cargo metadata may emit warnings before the JSON object on combined stdout/stderr.
+        json_start = out.find("{")
+        if json_start < 0:
+            raise ValueError("missing JSON payload")
+        meta = json.loads(out[json_start:])
+        target_dir = meta.get("target_directory")
+        if not isinstance(target_dir, str) or not target_dir:
+            raise ValueError("missing target_directory")
+        return Path(target_dir), None
+    except ValueError as exc:
+        return None, f"rust-cache-prune: invalid cargo metadata for {project}: {exc}"
+
+
+def open_owned_dir(name, *, dir_fd=None):
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != UID:
+            raise PermissionError(errno.EPERM, "directory not owned by current user")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def inspect_profile_dir(dir_fd):
+    has_fingerprint = False
+    has_deps = False
+    existing_locks = []
+    for name in (".fingerprint", "deps"):
+        try:
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                if name == ".fingerprint":
+                    has_fingerprint = True
+                else:
+                    has_deps = True
+        except FileNotFoundError:
+            pass
+    for lock_name in LOCK_NAMES:
+        try:
+            st = os.stat(lock_name, dir_fd=dir_fd, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode):
+                existing_locks.append(lock_name)
+        except FileNotFoundError:
+            pass
+    is_profile = has_fingerprint or has_deps or bool(existing_locks)
+    return is_profile, has_fingerprint, existing_locks
+
+
+def collect_profile_dirs(target_path):
+    """Return list of (rel_parts, has_fingerprint, existing_locks) inside target/."""
+    profiles = []
+
+    def scan_level(base_fd, rel_parts, depth):
+        names = sorted(os.listdir(base_fd))
+        if depth == 0:
+            existing_root_locks = []
+            for lock_name in LOCK_NAMES:
+                if lock_name in names:
+                    try:
+                        st = os.stat(lock_name, dir_fd=base_fd, follow_symlinks=False)
+                        if stat.S_ISREG(st.st_mode):
+                            existing_root_locks.append(lock_name)
+                    except FileNotFoundError:
+                        pass
+            if existing_root_locks:
+                profiles.append(((), False, existing_root_locks))
+
+        for name in names:
+            if name in PROFILE_SKIP_DIRS or name.startswith("."):
+                continue
+            try:
+                st = os.stat(name, dir_fd=base_fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(st.st_mode):
+                continue
+            sub_fd = open_owned_dir(name, dir_fd=base_fd)
+            try:
+                is_profile, has_fp, locks = inspect_profile_dir(sub_fd)
+                sub_rel = rel_parts + (name,)
+                if is_profile:
+                    profiles.append((sub_rel, has_fp, locks))
+                elif depth == 0:
+                    # Cross-compilation layout: target/<triple>/<profile>/
+                    scan_level(sub_fd, sub_rel, depth + 1)
+            finally:
+                os.close(sub_fd)
+
+    target_fd = open_owned_dir(str(target_path))
+    try:
+        scan_level(target_fd, (), 0)
+    finally:
+        os.close(target_fd)
+    return profiles
+
+
+def acquire_project_locks(target_path, profiles, *, create_missing=True):
+    """Acquire non-blocking exclusive Cargo locks for all profile dirs in deterministic order."""
+    fds = []
+    target_fd = open_owned_dir(str(target_path))
+    try:
+        for rel_parts, _has_fp, existing_locks in sorted(profiles, key=lambda item: item[0]):
+            cur_fd = os.dup(target_fd)
+            try:
+                for part in rel_parts:
+                    nxt_fd = open_owned_dir(part, dir_fd=cur_fd)
+                    os.close(cur_fd)
+                    cur_fd = nxt_fd
+
+                to_lock = list(existing_locks)
+                if create_missing and rel_parts and ".cargo-lock" not in to_lock:
+                    to_lock.insert(0, ".cargo-lock")
+
+                for lock_name in sorted(set(to_lock)):
+                    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
+                    if create_missing and lock_name == ".cargo-lock" and rel_parts:
+                        flags |= os.O_CREAT
+                    try:
+                        fd = os.open(lock_name, flags, 0o644, dir_fd=cur_fd)
+                    except FileNotFoundError:
+                        continue
+                    try:
+                        info = os.fstat(fd)
+                        if not stat.S_ISREG(info.st_mode) or info.st_uid != UID:
+                            os.close(fd)
+                            raise PermissionError(errno.EPERM, f"unsafe lock file {lock_name}")
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fds.append(fd)
+                    except BaseException:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                        raise
+            finally:
+                os.close(cur_fd)
+        return fds
+    except BaseException:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    finally:
+        os.close(target_fd)
+
+
+def emit_summary(output):
+    for line in output.splitlines():
+        if line.startswith("[DEBUG]") or line.startswith("[TRACE]"):
+            continue
+        if line.strip():
+            print(line)
+
+
+def output_has_sweep_errors(output):
+    for line in output.splitlines():
+        if line.startswith("[ERROR]") or line.startswith("[WARN] Failed to remove:"):
+            return True
+    return False
+
+
+def sweep_project(sweep_bin, project, target_path, days, maxsize, dry_run, env):
+    try:
+        profiles = collect_profile_dirs(target_path)
+    except PermissionError as exc:
+        print(
+            f"rust-cache-prune: permission denied accessing {target_path}: {exc.strerror}",
+            file=sys.stderr,
+        )
+        return False
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        print(f"rust-cache-prune: cannot inspect {target_path}: {exc.strerror}", file=sys.stderr)
+        return False
+
+    if not profiles:
+        return True
+
+    fingerprint_profiles = [
+        str(target_path.joinpath(*rel_parts))
+        for rel_parts, has_fp, _ in profiles
+        if has_fp and rel_parts
+    ]
+
+    try:
+        lock_fds = acquire_project_locks(target_path, profiles, create_missing=not dry_run)
+    except BlockingIOError:
+        print(f"rust-cache-prune: skipping {project} (active Cargo build)")
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        print(f"rust-cache-prune: cannot lock {target_path}: {exc.strerror}", file=sys.stderr)
+        return False
+
+    ok = True
+    try:
+        base = [sweep_bin, "sweep"]
+        if dry_run:
+            base.append("--dry-run")
+
+        # Pass 1 uses -v so we can verify cargo-sweep actually inspected every .fingerprint profile.
+        rc1, out1 = run_managed(base + ["-v", "--time", str(days), str(project)], env=env)
+        emit_summary(out1)
+        if rc1 is None:
+            return False
+        if rc1 != 0 or output_has_sweep_errors(out1):
+            print(f"rust-cache-prune: cargo-sweep --time failed for {project} (exit {rc1})", file=sys.stderr)
+            return False
+        missing = [
+            p for p in fingerprint_profiles
+            if f'cleaning: "{p}" with remove_not_built_with_in_a_profile' not in out1
+        ]
+        if missing:
+            print(
+                f"rust-cache-prune: cargo-sweep did not inspect profile(s) {missing} in {target_path} "
+                f"(possible macOS TCC Documents denial for {sweep_bin})",
+                file=sys.stderr,
+            )
+            return False
+
+        if _stop_signal:
+            return False
+
+        rc2, out2 = run_managed(base + ["--maxsize", maxsize, str(project)], env=env)
+        emit_summary(out2)
+        if rc2 is None:
+            return False
+        if rc2 != 0 or output_has_sweep_errors(out2):
+            print(
+                f"rust-cache-prune: cargo-sweep --maxsize failed for {project} (exit {rc2})",
+                file=sys.stderr,
+            )
+            ok = False
+    finally:
+        for fd in lock_fds:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return ok
+
+
+def main():
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    home = real_home()
+    parser = argparse.ArgumentParser(description="Prune Rust target/ caches safely via cargo-sweep.")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--days", type=int, default=7)
+    parser.add_argument("--maxsize", default="15GB")
+    parser.add_argument("--root", type=Path, default=home / "Documents/dev")
+    args = parser.parse_args()
+
+    if args.days < 0:
+        raise SystemExit("rust-cache-prune: --days must be >= 0")
+
+    sweep_bin = find_bin(home, "cargo-sweep")
+    cargo_bin = find_bin(home, "cargo")
+    if not sweep_bin or not cargo_bin:
+        return 0
+
+    root = args.root
+    try:
+        st = os.lstat(root)
+    except FileNotFoundError:
+        return 0
+    except PermissionError as exc:
+        print(f"rust-cache-prune: permission denied accessing {root}: {exc.strerror}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"rust-cache-prune: cannot access {root}: {exc.strerror}", file=sys.stderr)
+        return 1
+
+    if not stat.S_ISDIR(st.st_mode):
+        print(f"rust-cache-prune: root is not a directory: {root}", file=sys.stderr)
+        return 1
+
+    child_env = dict(os.environ)
+    child_env["HOME"] = str(home)
+    child_env.setdefault("CARGO_HOME", str(home / ".cargo"))
+    child_env.setdefault("RUSTUP_HOME", str(home / ".rustup"))
+
+    projects, scan_errors = discover_projects(root)
+    for err in scan_errors:
+        print(err, file=sys.stderr)
+
+    had_error = bool(scan_errors)
+    seen_targets = set()
+    for project in projects:
+        if _stop_signal:
+            break
+        target_path, err = resolve_target_directory(cargo_bin, project, child_env)
+        if _stop_signal:
+            break
+        if err:
+            print(err, file=sys.stderr)
+            had_error = True
+            continue
+        assert target_path is not None
+        canonical = os.path.realpath(target_path)
+        if canonical in seen_targets:
+            continue
+        seen_targets.add(canonical)
+        if not sweep_project(sweep_bin, project, target_path, args.days, args.maxsize, args.dry_run, child_env):
+            had_error = True
+
+    if _stop_signal:
+        return 128 + _stop_signal
+    return 1 if had_error else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -46,6 +46,10 @@
       command: bash scripts/uv-cache-prune-schedule.sh
       stdout: true
       stderr: true
+    - description: "Еженедельная очистка кэша Rust (cargo-sweep)"
+      command: bash scripts/rust-cache-prune-schedule.sh
+      stdout: true
+      stderr: true
     - description: "Повтор клавиш вместо меню акцентов"
       command: >-
         defaults write NSGlobalDomain ApplePressAndHoldEnabled -bool false
