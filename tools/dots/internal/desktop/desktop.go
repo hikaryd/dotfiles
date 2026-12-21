@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"dots/native/internal/kdash"
 	"dots/native/internal/tui"
 )
 
@@ -104,7 +105,9 @@ func menu(root string) int {
 		return 0
 	case "git":
 		endScreen()
-		return interactive("lazygit")
+		return interactive("gitui")
+	case "kdash":
+		return kdash.Run(nil)
 	case "status":
 		if isTerminal(os.Stdin) {
 			return Run(root, []string{"status", "--interactive"})

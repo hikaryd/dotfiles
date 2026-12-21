@@ -29,14 +29,14 @@
             sys.exit(0)
 
         installed = read_json(plugins_dir / "installed_plugins.json").get("plugins")
-        records = installed.get("chisle@chisle") if isinstance(installed, dict) else None
+        records = installed.get("context-mode@context-mode") if isinstance(installed, dict) else None
         if isinstance(records, list) and any(isinstance(r, dict) and r.get("scope") == "user" for r in records):
             sys.exit(0)
         marketplaces = read_json(plugins_dir / "known_marketplaces.json")
-        if "chisle" not in marketplaces:
-            subprocess.run([claude_bin, "plugin", "marketplace", "add", "JayPokale/Chisle"], check=True)
-        subprocess.run([claude_bin, "plugin", "install", "chisle@chisle"], check=True)
+        if "context-mode" not in marketplaces:
+            subprocess.run([claude_bin, "plugin", "marketplace", "add", "mksglu/context-mode"], check=True)
+        subprocess.run([claude_bin, "plugin", "install", "context-mode@context-mode"], check=True)
         PY
-      description: Плагин Chisle для Claude Code
+      description: Плагин Context Mode для Claude Code
       stdout: true
       stderr: true

@@ -19,9 +19,6 @@ return {
 				wo = { wrap = true },
 			},
 		},
-		lazygit = {
-			enabled = true,
-		},
 		animate = {
 			enabled = true,
 			duration = 20,

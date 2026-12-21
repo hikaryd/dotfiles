@@ -52,7 +52,7 @@ alias v='nvim'
 alias cat='bat --style=plain'
 alias l='nls'
 alias c='clear'
-alias lg='lazygit'
+alias lg='gitui'
 # pi has no cloud auth, so it always picks local/qwen4; only pi-local starts Splash for it.
 alias pi='pi-local'
 alias gaa='git add -A'

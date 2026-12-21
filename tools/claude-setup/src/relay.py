@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import signal
 import socket
 import ssl
@@ -17,6 +18,21 @@ from urllib.parse import unquote
 
 from guard import validate_proxy
 from install_local import open_private
+
+
+CODE_HASH = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def raise_nofile(target=4096):
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    limit = target if hard == resource.RLIM_INFINITY else min(target, hard)
+    if limit > soft:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+            soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        except (OSError, ValueError):
+            pass
+    return soft
 
 
 def unsafe_ip(ip):
@@ -55,7 +71,7 @@ def validate_direct_hosts(value):
 
 def fingerprint(url, direct_hosts=()):
     hosts = validate_direct_hosts(direct_hosts)
-    data = url.encode() if not hosts else json.dumps(["claude-guard-direct-v1", url, hosts], separators=(",", ":")).encode()
+    data = json.dumps(["claude-guard-relay-v2", CODE_HASH, url, hosts], separators=(",", ":")).encode()
     return hashlib.sha256(data).hexdigest()
 
 
@@ -144,6 +160,8 @@ async def serve(url, state, direct_hosts=()):
         raise RuntimeError("Relay state must be an owned private directory")
     lock = open_private(state / "service.lock")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # macOS defaults RLIMIT_NOFILE to 256; each proxied connection holds two sockets.
+    max_clients = min(256, max(16, (raise_nofile() - 64) // 2))
     port, listeners = bind_loopback()
     active = set()
     stopped = asyncio.Event()
@@ -159,7 +177,7 @@ async def serve(url, state, direct_hosts=()):
 
     async def client(reader, writer):
         task = asyncio.current_task()
-        if stopped.is_set() or len(active) >= 128:
+        if stopped.is_set() or len(active) >= max_clients:
             writer.close()
             return
         active.add(task)

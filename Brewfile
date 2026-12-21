@@ -62,7 +62,8 @@ brew "starship"
 # Git и инструменты разработки
 brew "git"
 brew "git-delta"
-brew "lazygit"
+brew "gitui"
+brew "kdash"
 
 # Разработка - языковые серверы и форматтеры
 
@@ -135,6 +136,7 @@ brew "kcat"
 cask "1password"
 cask "1password-cli"
 cask "ghostty"
+cask "helium-browser"
 cask "blackhole-2ch" # Виртуальный микрофон для denoise-mic
 cask "font-ibm-plex-mono"
 cask "mos"       

@@ -10,6 +10,16 @@ done
 # Popup jobs inherit the server environment, not dots-nu's expanded pane PATH.
 PATH="$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
 export PATH
+# libgit2 (gitui) ignores IdentityAgent in ~/.ssh/config and reads only SSH_AUTH_SOCK.
+onepass_sock="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+if [ -S "$onepass_sock" ]; then
+  case "${SSH_AUTH_SOCK:-}" in
+    ""|/var/run/com.apple.launchd.*|/private/var/run/com.apple.launchd.*|/tmp/com.apple.launchd.*|/private/tmp/com.apple.launchd.*)
+      SSH_AUTH_SOCK="$onepass_sock"
+      export SSH_AUTH_SOCK
+      ;;
+  esac
+fi
 if [ "$#" -gt 0 ]; then exec tmux "$@"; fi
 # Attach a live non-scratch session; restore saved snapshot on fresh server.
 pick_live() {

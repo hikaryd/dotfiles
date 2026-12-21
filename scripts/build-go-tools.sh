@@ -35,12 +35,12 @@ CGO_ENABLED=0 go -C "$root/tools/dots" build -trimpath \
 chmod 755 "$temporary"
 mv -f "$temporary" "$storage/dots-tools"
 ln -sfn "$storage/dots-tools" "$build_dir/dots-tools"
-for name in dots dots-nu ai_helper dots-vpn; do
+for name in dots dots-nu ai_helper dots-vpn kd; do
   ln -sfn dots-tools "$build_dir/$name"
 done
 mkdir -p "$HOME/.local/bin"
-# Обеспечиваем dots-tools и dots-vpn сразу после сборки; steps/terminal.yml регистрирует их же для dots doctor/uninstall.
-for name in dots-tools dots-vpn; do
+# Обеспечиваем dots-tools, dots-vpn и kd сразу после сборки; steps/terminal.yml регистрирует их же для dots doctor/uninstall.
+for name in dots-tools dots-vpn kd; do
   target="$HOME/.local/bin/$name"
   source="$build_dir/$name"
   if [[ -e "$target" || -L "$target" ]]; then

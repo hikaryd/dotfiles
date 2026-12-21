@@ -34,14 +34,31 @@
       path: config/yazi/plugins/eza-preview.yazi
       create: true
       force: true
-    # Lazygit
-    ~/.config/lazygit/config.yml:
-      path: config/lazygit/config.yml
+    # GitUI
+    ~/.local/bin/gitui:
+      path: scripts/gitui
       create: true
       force: true
-    # Без XDG_CONFIG_HOME LazyGit читает этот путь macOS.
-    ~/Library/Application Support/lazygit/config.yml:
-      path: config/lazygit/config.yml
+    ~/.config/gitui/key_bindings.ron:
+      path: config/gitui/key_bindings.ron
+      create: true
+      force: true
+    ~/.config/gitui/theme.ron:
+      path: config/gitui/theme.ron
+      create: true
+      force: true
+    # Общая тема синтаксиса Bat/Yazi/GitUI — один источник.
+    ~/.config/gitui/ayu-dark.tmTheme:
+      path: config/yazi/flavors/ayu-dark.yazi/tmtheme.xml
+      create: true
+      force: true
+    # KDash (XDG + macOS dirs::config_dir)
+    ~/.config/kdash/config.yaml:
+      path: config/kdash/config.yaml
+      create: true
+      force: true
+    ~/Library/Application Support/kdash/config.yaml:
+      path: config/kdash/config.yaml
       create: true
       force: true
     # Bat
@@ -89,10 +106,6 @@
         install_plugin "KKV9/compress"                compress.yazi
         install_plugin "imsi32/yatline"               yatline.yazi
       description: Плагины yazi
-      stdout: true
-      stderr: true
-    - command: DISABLE_TELEMETRY=1 npx --yes skills@1.7.4 add https://github.com/JayPokale/Chisle/tree/v3.14.2 --global --agent universal --skill '*' --yes
-      description: Навыки Chisle
       stdout: true
       stderr: true
     - command: DISABLE_TELEMETRY=1 npx --yes skills@1.7.4 add https://github.com/heydamir/unslop/tree/a6f121eee5f29c2f74976b75456feae8b66afb3a --global --agent universal --skill unslop --yes

@@ -165,8 +165,6 @@ def main():
             if link(destination / source.name, source, replace_identical=True):
                 changes.append(f"{kind}/{source.name}")
 
-    # Chisle ships its own skills via the Claude plugin; linking them too duplicates them.
-    plugin_skills = {"chisle", "chisle-audit", "chisle-help", "chisle-review"}
     skills = directory(profile / "skills")
     managed_bases = tuple(pathlib.Path(os.path.normpath(b)) for b in (home / ".agents/skills",))
     for entry in sorted(skills.iterdir()):
@@ -175,14 +173,14 @@ def main():
         target = pathlib.Path(os.path.normpath(os.path.join(entry.parent, os.readlink(entry))))
         if target.parent not in managed_bases and target.exists():
             continue
-        if entry.name in plugin_skills or not (target / "SKILL.md").is_file():
+        if not (target / "SKILL.md").is_file():
             entry.unlink()
             changes.append(f"removed skills/{entry.name}")
     for base in managed_bases:
         if not base.is_dir():
             continue
         for source in sorted(base.iterdir()):
-            if source.name.startswith(".") or source.name in plugin_skills or not (source / "SKILL.md").is_file():
+            if source.name.startswith(".") or not (source / "SKILL.md").is_file():
                 continue
             if link(skills / source.name, source):
                 changes.append(f"skills/{source.name}")

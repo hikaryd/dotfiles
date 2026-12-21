@@ -19,7 +19,8 @@ type menuAction struct {
 var menuActions = []menuAction{
 	{"sessions", "Работа", "Рабочие пространства / проект по имени"},
 	{"projects", "Работа", "Проекты и worktree"},
-	{"git", "Работа", "LazyGit здесь"},
+	{"git", "Работа", "GitUI здесь"},
+	{"kdash", "Работа", "Kubernetes · kdash и окружения"},
 	{"refs", "Инструменты", "Ссылки / ID / file:line"},
 	{"clip", "Инструменты", "JSON / Base64 / JWT / время"},
 	{"status", "Проверки", "Git / процессы / порты"},

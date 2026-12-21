@@ -1,3 +1,9 @@
+# libgit2 (gitui) does not read /opt/homebrew/etc/gitconfig, where Homebrew sets osxkeychain.
+# Placed before private.inc so private/URL-scoped helpers can override it.
+[credential]
+	helper =
+	helper = osxkeychain
+
 [include]
 	path = ~/.config/git/private.inc
 

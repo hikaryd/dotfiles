@@ -154,6 +154,8 @@ def make_host_profile(protected_paths=()):
         path = os.path.abspath(os.fspath(path))
         lines.append('(deny file-write* (subpath {}))'.format(_quote(path)))
         lines.append('(deny file-write* (literal {}))'.format(_quote(path)))
+        lines.append('(deny file-link (subpath {}))'.format(_quote(path)))
+        lines.append('(deny file-link (literal {}))'.format(_quote(path)))
         parent = os.path.dirname(path)
         while parent != '/':
             lines.append('(deny file-write-unlink (literal {}))'.format(_quote(parent)))

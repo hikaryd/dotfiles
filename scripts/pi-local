@@ -18,15 +18,13 @@ draft_dir=$model_root/dflash2
 
 up() { curl -fsS --noproxy '*' --connect-timeout 2 --max-time 5 "$url/ready" >/dev/null 2>&1; }
 
-# Serialize Splash start/stop via lifecycle.lock (FD 8) and track live sessions via kernel flock on FD 9.
+# Serialize Splash start/stop via lifecycle.lock (FD 8) and hold a shared flock on sessions.lock (FD 9).
+# The detached supervisor blocks on LOCK_EX and tears Splash down even if pi-local dies to SIGKILL.
 state_dir=$HOME/.local/state/pi-local
-sessions_dir=$state_dir/sessions
 lifecycle_lock=$state_dir/lifecycle.lock
+sessions_lock=$state_dir/sessions.lock
 pid_file=$state_dir/splash.pid
-mkdir -p "$sessions_dir"
-session_file=$sessions_dir/$$
-registered=0
-has_lifecycle_lock=0
+mkdir -p "$state_dir"
 
 proc_lstart() {
   local raw
@@ -97,45 +95,21 @@ stop_server() {
   rm -f "$pid_file"
 }
 
-# Any exit, terminal close included, gives back the model's RAM unless another pi-local session still uses it.
-cleanup() {
-  trap '' HUP TERM INT
-  set +e
-  if [ "$registered" -eq 1 ]; then
-    if [ "$has_lifecycle_lock" -eq 0 ]; then
-      exec 8>"$lifecycle_lock" && /usr/bin/lockf -s 8 && has_lifecycle_lock=1
-    fi
-    exec 9>&- 2>/dev/null
-    rm -f "$session_file"
-    local f alive=0
-    for f in "$sessions_dir"/*; do
-      [ -f "$f" ] || continue
-      if /usr/bin/lockf -k -s -t 0 "$f" true 8>&-; then
-        rm -f "$f"
-      else
-        alive=1
-      fi
-    done
-    [ "$alive" -eq 0 ] && stop_server
-  fi
-  if [ "$has_lifecycle_lock" -eq 1 ]; then
-    has_lifecycle_lock=0
-    exec 8>&- 2>/dev/null
-  fi
-  :
+# Trap INT/HUP/TERM during startup so bash stops any half-started Splash before dropping FD 8/9.
+starting_splash=0
+abort_startup() {
+  local code=$1
+  trap '' INT HUP TERM
+  [ "$starting_splash" -eq 1 ] && { stop_server || true; }
+  exit "$code"
 }
-trap cleanup EXIT
-
-# Trap INT/HUP/TERM during startup so bash waits for the atomic perl handoff before running cleanup().
-trap 'exit 130' INT
-trap 'exit 129' HUP
-trap 'exit 143' TERM
-exec 8>"$lifecycle_lock"
+trap 'abort_startup 130' INT
+trap 'abort_startup 129' HUP
+trap 'abort_startup 143' TERM
+exec 8>>"$lifecycle_lock"
 /usr/bin/lockf -s 8
-has_lifecycle_lock=1
-exec 9>"$session_file"
-/usr/bin/lockf -s 9
-registered=1
+exec 9>>"$sessions_lock"
+/usr/bin/perl -MFcntl=:flock -e 'open my $fh, "<&=", 9 or die "fd 9: $!\n"; flock($fh, LOCK_SH) or die "flock: $!\n"'
 
 if ! up; then
   stop_server || { echo "pi-local: предыдущий процесс Splash не остановился" >&2; exit 1; }
@@ -144,12 +118,15 @@ if ! up; then
   [ -d "$draft_dir" ] || { echo "pi-local: не найден drafter $draft_dir" >&2; exit 1; }
   log=$HOME/Library/Logs/pi-local.log
   mkdir -p "$(dirname "$log")"
-  # Detach Splash into its own session (Ctrl+C in pi must not hit it) and commit pid_file before exec.
-  start_info=$(/usr/bin/perl -MPOSIX -e '
-    my ($pid_file, $log, @cmd) = @ARGV;
-    local $SIG{INT} = "IGNORE";
-    local $SIG{TERM} = "IGNORE";
-    local $SIG{HUP} = "IGNORE";
+  starting_splash=1
+  # Detach a supervisor into its own session (Ctrl+C in pi must not hit Splash), commit pid_file
+  # before handoff, and stop Splash automatically once the last pi-local releases sessions.lock.
+  start_info=$(/usr/bin/perl -MPOSIX -MFcntl=:flock -e '
+    my ($pid_file, $lifecycle_lock, $sessions_lock, $log, @cmd) = @ARGV;
+    # Block stop signals across fork/handoff instead of ignoring them so any SIGTERM sent
+    # after splash.pid is published stays queued for the supervisor rather than being dropped.
+    my $sigset = POSIX::SigSet->new(SIGTERM, SIGINT, SIGHUP);
+    POSIX::sigprocmask(SIG_BLOCK, $sigset) or die "sigprocmask: $!\n";
     local $SIG{PIPE} = "IGNORE";
     pipe(my $r, my $w) or die "pipe: $!\n";
     my $p = fork();
@@ -157,15 +134,219 @@ if ! up; then
     if (!$p) {
       close $w;
       POSIX::setsid() > 0 or POSIX::_exit(1);
-      $SIG{INT} = $SIG{TERM} = $SIG{HUP} = $SIG{PIPE} = "DEFAULT";
-      my $buf = "";
-      sysread($r, $buf, 1);
-      close $r;
-      POSIX::_exit(0) if $buf ne "1";
       open STDIN, "<", "/dev/null" or POSIX::_exit(1);
+      open STDOUT, ">", "/dev/null" or POSIX::_exit(1);
+      open STDERR, ">&", \*STDOUT or POSIX::_exit(1);
+
+      my $sup_pid = $$;
+      my $stop_requested = 0;
+      my $watcher_pid = 0;
+      my $splash_pid = 0;
+
+      my $stop_action = POSIX::SigAction->new(sub {
+        $stop_requested = 1;
+        kill("KILL", $watcher_pid) if $watcher_pid > 0;
+      });
+      $stop_action->safe(1);
+      POSIX::sigaction(SIGTERM, $stop_action) or POSIX::_exit(1);
+      POSIX::sigaction(SIGINT,  $stop_action) or POSIX::_exit(1);
+      POSIX::sigaction(SIGHUP,  $stop_action) or POSIX::_exit(1);
+      $SIG{PIPE} = "IGNORE";
+
+      my $handoff = "";
+      while (1) {
+        my $n = sysread($r, my $chunk, 256);
+        last if !defined($n) || $n == 0;
+        $handoff .= $chunk;
+      }
+      close $r;
+      POSIX::_exit(0) unless $handoff =~ /^1\t([^\n]+)\n\z/;
+      my $lstart = $1;
+
+      my $remove_own_pid_file = sub {
+        open my $pf, "<", $pid_file or return;
+        my $line = <$pf>;
+        close $pf;
+        unlink $pid_file if defined($line) && $line eq "$sup_pid\t$lstart\n";
+      };
+
+      # Deliver any stop signal queued during handoff before opening the log or spawning Splash.
+      POSIX::sigprocmask(SIG_UNBLOCK, $sigset);
+      if ($stop_requested) {
+        if (open my $lfh, ">>", $lifecycle_lock) {
+          $remove_own_pid_file->() if flock($lfh, LOCK_EX | LOCK_NB);
+          close $lfh;
+        }
+        POSIX::_exit(0);
+      }
+
       open STDOUT, ">", $log or POSIX::_exit(1);
       open STDERR, ">&", \*STDOUT or POSIX::_exit(1);
-      exec @cmd or POSIX::_exit(127);
+
+      my $pgrp_others = sub {
+        local $ENV{LC_ALL} = "C";
+        my $ps_pid = open my $ps_fh, "-|", "/bin/ps", "-axo", "pid=,pgid=";
+        return (0) unless defined $ps_pid;
+        my @pids;
+        while (my $line = <$ps_fh>) {
+          if ($line =~ /^\s*(\d+)\s+(\d+)\s*$/) {
+            push @pids, int($1) if $2 == $sup_pid && $1 != $sup_pid && $1 != $ps_pid;
+          }
+        }
+        my $ok = close($ps_fh) ? 1 : 0;
+        return ($ok, @pids);
+      };
+
+      my $reap_known = sub {
+        while ((my $r = waitpid(-1, POSIX::WNOHANG())) > 0) {
+          $splash_pid  = 0 if $r == $splash_pid;
+          $watcher_pid = 0 if $r == $watcher_pid;
+        }
+      };
+
+      my $stop_children = sub {
+        my $ign = POSIX::SigAction->new("IGNORE");
+        POSIX::sigaction(SIGTERM, $ign);
+        POSIX::sigaction(SIGINT,  $ign);
+        POSIX::sigaction(SIGHUP,  $ign);
+        kill("KILL", $watcher_pid) if $watcher_pid > 0;
+        kill("TERM", -$sup_pid);
+        my ($ps_ok, @strays) = (0);
+        for (1..100) {
+          $reap_known->();
+          ($ps_ok, @strays) = $pgrp_others->();
+          return 1 if $splash_pid == 0 && $watcher_pid == 0 && $ps_ok && !@strays;
+          select(undef, undef, undef, 0.25);
+        }
+        for (1..60) {
+          $reap_known->();
+          ($ps_ok, @strays) = $pgrp_others->();
+          return 1 if $splash_pid == 0 && $watcher_pid == 0 && $ps_ok && !@strays;
+          my %uniq = map { $_ => 1 } @strays;
+          $uniq{$splash_pid}  = 1 if $splash_pid > 0;
+          $uniq{$watcher_pid} = 1 if $watcher_pid > 0;
+          kill("KILL", keys %uniq) if %uniq;
+          select(undef, undef, undef, 0.25);
+        }
+        $reap_known->();
+        ($ps_ok, @strays) = $pgrp_others->();
+        return ($splash_pid == 0 && $watcher_pid == 0 && $ps_ok && !@strays) ? 1 : 0;
+      };
+
+      my $dfl = POSIX::SigAction->new("DEFAULT");
+      POSIX::sigprocmask(SIG_BLOCK, $sigset);
+      if (!$stop_requested) {
+        my $sp = fork();
+        if (!defined $sp) {
+          POSIX::sigprocmask(SIG_UNBLOCK, $sigset);
+          POSIX::_exit(1);
+        }
+        if ($sp == 0) {
+          POSIX::sigaction(SIGTERM, $dfl);
+          POSIX::sigaction(SIGINT,  $dfl);
+          POSIX::sigaction(SIGHUP,  $dfl);
+          $SIG{PIPE} = "DEFAULT";
+          POSIX::sigprocmask(SIG_UNBLOCK, $sigset);
+          exec @cmd or POSIX::_exit(127);
+        }
+        $splash_pid = $sp;
+      }
+      POSIX::sigprocmask(SIG_UNBLOCK, $sigset);
+
+      my $held_lifecycle_fh;
+      while (!$stop_requested && $splash_pid > 0) {
+        POSIX::sigprocmask(SIG_BLOCK, $sigset);
+        if ($stop_requested) {
+          POSIX::sigprocmask(SIG_UNBLOCK, $sigset);
+          last;
+        }
+        if ($watcher_pid == 0) {
+          my $wp = fork();
+          if (defined $wp && $wp == 0) {
+            POSIX::sigaction(SIGTERM, $dfl);
+            POSIX::sigaction(SIGINT,  $dfl);
+            POSIX::sigaction(SIGHUP,  $dfl);
+            $SIG{PIPE} = "DEFAULT";
+            POSIX::sigprocmask(SIG_UNBLOCK, $sigset);
+            open my $sfh, "<", $sessions_lock or POSIX::_exit(2);
+            flock($sfh, LOCK_EX) or POSIX::_exit(2);
+            POSIX::_exit(0);
+          }
+          $watcher_pid = $wp if defined $wp;
+        }
+        POSIX::sigprocmask(SIG_UNBLOCK, $sigset);
+
+        if ($watcher_pid == 0) {
+          select(undef, undef, undef, 0.5);
+          if (waitpid($splash_pid, POSIX::WNOHANG()) == $splash_pid) {
+            $splash_pid = 0;
+            last;
+          }
+          next;
+        }
+
+        my $reaped = waitpid(-1, 0);
+        if ($reaped == $splash_pid) {
+          $splash_pid = 0;
+          last;
+        }
+        if ($reaped == $watcher_pid) {
+          my $wstatus = $?;
+          $watcher_pid = 0;
+          last if $stop_requested;
+          if ($wstatus != 0) {
+            select(undef, undef, undef, 0.5);
+            next;
+          }
+          # Re-verify under lifecycle.lock (always lifecycle.lock -> sessions.lock) so a
+          # session starting at the same instant is never raced.
+          open my $lfh, ">>", $lifecycle_lock or last;
+          my $locked = 0;
+          while (!$stop_requested && $splash_pid > 0) {
+            if (flock($lfh, LOCK_EX | LOCK_NB)) {
+              $locked = 1;
+              last;
+            }
+            if (waitpid($splash_pid, POSIX::WNOHANG()) == $splash_pid) {
+              $splash_pid = 0;
+              last;
+            }
+            select(undef, undef, undef, 0.05);
+          }
+          if (!$locked) {
+            close $lfh;
+            last;
+          }
+          open my $sfh, "<", $sessions_lock or do {
+            $held_lifecycle_fh = $lfh;
+            last;
+          };
+          if (flock($sfh, LOCK_EX | LOCK_NB)) {
+            close $sfh;
+            $held_lifecycle_fh = $lfh;
+            last;
+          }
+          close $sfh;
+          close $lfh;
+        }
+      }
+
+      my $all_stopped = $stop_children->();
+      if ($held_lifecycle_fh) {
+        $remove_own_pid_file->() if $all_stopped;
+        close $held_lifecycle_fh;
+      } elsif ($all_stopped && open my $lfh, ">>", $lifecycle_lock) {
+        my $tries = $stop_requested ? 1 : 10;
+        for (1..$tries) {
+          if (flock($lfh, LOCK_EX | LOCK_NB)) {
+            $remove_own_pid_file->();
+            last;
+          }
+          select(undef, undef, undef, 0.05) if $_ < $tries;
+        }
+        close $lfh;
+      }
+      POSIX::_exit(0);
     }
     close $r;
     if (waitpid($p, POSIX::WNOHANG()) != 0) {
@@ -186,7 +367,8 @@ if ! up; then
     print $fh "$p\t$lstart\n";
     close $fh or do { unlink $tmp; close $w; waitpid($p, 0); die "close $tmp: $!\n"; };
     rename($tmp, $pid_file) or do { unlink $tmp; close $w; waitpid($p, 0); die "rename: $!\n"; };
-    if ((syswrite($w, "1", 1) // 0) != 1) {
+    my $handoff = "1\t$lstart\n";
+    if ((syswrite($w, $handoff, length($handoff)) // 0) != length($handoff)) {
       unlink $pid_file;
       close $w;
       waitpid($p, 0);
@@ -194,7 +376,7 @@ if ! up; then
     }
     close $w;
     print "$p\t$lstart\n";
-  ' "$pid_file" "$log" "$splash_bin" serve \
+  ' "$pid_file" "$lifecycle_lock" "$sessions_lock" "$log" "$splash_bin" serve \
     --model local/qwen4 \
     --served-model-name qwen4 \
     --model-dir "$model_file" \
@@ -206,19 +388,19 @@ if ! up; then
     --max-memory 13G \
     --max-concurrent-requests 1 \
     --default-reasoning-effort xhigh \
-    --idle-release off \
+    --idle-release 15m \
     --host 127.0.0.1 \
     --port "$port" \
     --no-webui 8>&- 9>&-)
   IFS=$'\t' read -r pid lstart <<<"$start_info"
   for _ in $(seq 300); do
     up && break
-    same_proc "$pid" "$lstart" || { tail -20 "$log" >&2; exit 1; }
+    same_proc "$pid" "$lstart" || { stop_server || true; tail -20 "$log" >&2; exit 1; }
     sleep 1
   done
-  up || { echo "pi-local: Splash не поднялась, лог $log" >&2; tail -20 "$log" >&2; exit 1; }
+  up || { stop_server || true; echo "pi-local: Splash не поднялась, лог $log" >&2; tail -20 "$log" >&2; exit 1; }
+  starting_splash=0
 fi
-has_lifecycle_lock=0
 exec 8>&-
 trap - INT HUP TERM
 

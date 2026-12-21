@@ -47,27 +47,14 @@ func (g generator) generateTool(name string) error {
 		if err := g.write(relative, text, false); err != nil {
 			return err
 		}
-	case "lazygit":
-		relative = "lazygit/config.yml"
-		text, err := readText(g.path(relative))
-		if err != nil {
-			return err
-		}
-		themeBlock, err := render(name, ctx)
-		if err != nil {
-			return err
-		}
-		text, err = replaceLazygitTheme(text, themeBlock)
-		if err != nil {
-			return err
-		}
-		if err := g.write(relative, text, false); err != nil {
-			return err
-		}
 	case "yazi":
 		return g.yazi()
-	case "nushell", "nvim", "zsh":
+	case "gitui", "kdash", "nushell", "nvim", "zsh":
 		switch name {
+		case "gitui":
+			relative = "gitui/theme.ron"
+		case "kdash":
+			relative = "kdash/config.yaml"
 		case "nushell":
 			relative = "nushell/ayu.nu"
 		case "nvim":

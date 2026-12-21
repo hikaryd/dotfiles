@@ -79,6 +79,10 @@
       path: build/bin/dots-vpn
       create: true
       force: false
+    ~/.local/bin/kd:
+      path: build/bin/kd
+      create: true
+      force: false
     # Tmux
     ~/.config/tmux/tmux.conf:
       path: config/tmux/tmux.conf

@@ -12,21 +12,18 @@
     }
   },
   "theme": "auto",
-  "env": {
-    "CHISLE_UPDATE_CHECK": "0"
-  },
   "enabledPlugins": {
     "gopls-lsp@claude-plugins-official": true,
     "pyright-lsp@claude-plugins-official": false,
     "typescript-lsp@claude-plugins-official": true,
     "rust-analyzer-lsp@claude-plugins-official": true,
-    "chisle@chisle": true
+    "context-mode@context-mode": true
   },
   "extraKnownMarketplaces": {
-    "chisle": {
+    "context-mode": {
       "source": {
         "source": "github",
-        "repo": "JayPokale/Chisle"
+        "repo": "mksglu/context-mode"
       }
     }
   }

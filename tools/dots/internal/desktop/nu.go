@@ -186,7 +186,11 @@ func prepareNu(root string, args []string) (string, []string, []string, error) {
 	if e = initAtuin(env); e != nil {
 		return "", nil, nil, e
 	}
-	argv := append([]string{nu, "--config", filepath.Join(root, "config/nushell/config.nu")}, args...)
+	argv := append([]string{
+		nu,
+		"--env-config", filepath.Join(root, "config/nushell/env.nu"),
+		"--config", filepath.Join(root, "config/nushell/config.nu"),
+	}, args...)
 	return nu, argv, env, nil
 }
 func nuRun(root string, args []string) int {

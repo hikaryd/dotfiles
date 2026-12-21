@@ -13,9 +13,17 @@ import tempfile
 import urllib.parse
 
 PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
-RESERVED_PROFILES = {"agy", "agy-profile"}
+RESERVED_PROFILES = {"agy", "agy-profile", "agy-copy-auth"}
+KEYCHAIN_SERVICE = "gemini"
+KEYCHAIN_ACCOUNT = "antigravity"
+SECURITY_INTERACTIVE_MAX_LINE = 4094
+KEYCHAIN_PASSWORD_RE = re.compile(
+    rb'^(?:password: 0x([0-9A-Fa-f]+)(?:[ \t]|$)|password: "([^\r\n]*)"\r?$)',
+    re.MULTILINE,
+)
 ALLOWED_PROXY_SCHEMES = {"http", "https", "socks5", "socks5h"}
-NO_PROXY_VALUE = "127.0.0.1,localhost,::1,*.local"
+NO_PROXY_VALUE = "127.0.0.1,localhost,::1,[::1],*.local"
+WRAPPER_NO_PROXY_RE = re.compile(r"^(?:export\s+)?NO_PROXY=(['\"]?)([^'\"\s$]+)\1\s*$", re.MULTILINE)
 EXCLUDED_HOME_ENTRIES = {
     ".agy-powerline",
     ".cache",
@@ -422,7 +430,65 @@ def prepare_profile(real_home, profile, user_name):
     return profile_home
 
 
-def build_exec_env(profile_home, profile, proxy_url):
+def merge_no_proxy(base, extra):
+    if not extra:
+        return base
+    items = [p.strip() for p in f"{base},{extra}".split(",") if p.strip() and p.strip() != "*"]
+    return ",".join(dict.fromkeys(items))
+
+
+def resolve_agy_target(real_home, profile):
+    agy_bin = real_home / ".local" / "bin" / "agy"
+    if not agy_bin.is_file() or not os.access(agy_bin, os.X_OK):
+        fail(f"{profile}: не найден исполняемый файл {agy_bin}")
+
+    try:
+        with open(agy_bin, "rb") as handle:
+            head = handle.read(4097)
+    except OSError as exc:
+        fail(f"{profile}: не удалось прочитать {agy_bin}: {exc}")
+
+    # Bypass a local libexec wrapper that overwrites proxy env with upstream.proxy.
+    if not head.startswith(b"#!") or len(head) > 4096 or b"libexec/antigravity/agy" not in head:
+        return agy_bin, False, None
+
+    uid = os.getuid()
+    ainfo = agy_bin.lstat()
+    if stat.S_ISLNK(ainfo.st_mode) or not stat.S_ISREG(ainfo.st_mode) or ainfo.st_uid != uid or (ainfo.st_mode & 0o022):
+        fail(f"{profile}: небезопасная обёртка {agy_bin}")
+
+    libexec_root = real_home / ".local" / "libexec"
+    libexec_dir = libexec_root / "antigravity"
+    native_bin = libexec_dir / "agy"
+    for dir_path in (libexec_root, libexec_dir):
+        try:
+            dinfo = dir_path.lstat()
+        except FileNotFoundError:
+            fail(f"{profile}: не найден каталог {dir_path}")
+        if stat.S_ISLNK(dinfo.st_mode) or not stat.S_ISDIR(dinfo.st_mode) or dinfo.st_uid != uid or (dinfo.st_mode & 0o022):
+            fail(f"{profile}: небезопасный каталог {dir_path}")
+
+    try:
+        binfo = native_bin.lstat()
+    except FileNotFoundError:
+        fail(f"{profile}: не найден исполняемый файл {native_bin}")
+    if (
+        stat.S_ISLNK(binfo.st_mode)
+        or not stat.S_ISREG(binfo.st_mode)
+        or binfo.st_uid != uid
+        or (binfo.st_mode & 0o022)
+        or not os.access(native_bin, os.X_OK)
+    ):
+        fail(f"{profile}: небезопасный бинарник {native_bin}")
+
+    text = head.decode("utf-8", errors="ignore")
+    disable_auto_update = "AGY_CLI_DISABLE_AUTO_UPDATE=true" in text
+    match = WRAPPER_NO_PROXY_RE.search(text)
+    extra_no_proxy = match.group(2) if match else None
+    return native_bin, disable_auto_update, extra_no_proxy
+
+
+def build_exec_env(profile_home, profile, proxy_url, disable_auto_update=False, extra_no_proxy=None):
     env = {
         k: v
         for k, v in os.environ.items()
@@ -430,26 +496,155 @@ def build_exec_env(profile_home, profile, proxy_url):
     }
     env["HOME"] = str(profile_home)
     env["AGY_PROFILE"] = profile
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "AG_LS_PROXY"):
         env[key] = proxy_url
-    env["NO_PROXY"] = NO_PROXY_VALUE
-    env["no_proxy"] = NO_PROXY_VALUE
+    no_proxy = merge_no_proxy(NO_PROXY_VALUE, extra_no_proxy)
+    env["NO_PROXY"] = no_proxy
+    env["no_proxy"] = no_proxy
+    if disable_auto_update:
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     return env
 
 
+def read_keychain_secret(kc_path, env):
+    g = subprocess.run(
+        [
+            "/usr/bin/security",
+            "find-generic-password",
+            "-s",
+            KEYCHAIN_SERVICE,
+            "-a",
+            KEYCHAIN_ACCOUNT,
+            "-g",
+            str(kc_path),
+        ],
+        env=env,
+        capture_output=True,
+    )
+    if g.returncode == 44:
+        return None
+    if g.returncode != 0:
+        fail(f"agy-copy-auth: не удалось прочитать keychain {kc_path} (код {g.returncode})")
+
+    match = KEYCHAIN_PASSWORD_RE.search(g.stderr)
+    if not match:
+        fail(f"agy-copy-auth: некорректный формат токена в {kc_path}")
+
+    if match.group(1) is not None:
+        try:
+            raw_bytes = bytes.fromhex(match.group(1).decode("ascii"))
+        except ValueError:
+            fail(f"agy-copy-auth: некорректный hex-токен в {kc_path}")
+    else:
+        raw_bytes = match.group(2)
+
+    if not raw_bytes:
+        fail(f"agy-copy-auth: пустой токен в {kc_path}")
+    return raw_bytes
+
+
+def copy_auth(real_home, profile, user_name):
+    uid = os.getuid()
+    src_kc = real_home / "Library" / "Keychains" / "login.keychain-db"
+    try:
+        sinfo = src_kc.lstat()
+    except FileNotFoundError:
+        fail(f"agy-copy-auth: не найден основной keychain {src_kc}")
+    if stat.S_ISLNK(sinfo.st_mode) or not stat.S_ISREG(sinfo.st_mode) or sinfo.st_uid != uid:
+        fail(f"agy-copy-auth: небезопасный основной keychain {src_kc}")
+
+    src_env = {"HOME": str(real_home), "PATH": "/usr/bin:/bin", "USER": user_name}
+    raw_bytes = read_keychain_secret(src_kc, src_env)
+    if raw_bytes is None:
+        fail("agy-copy-auth: в основном keychain нет токена agy (сначала выполни agy login)")
+    hex_payload = raw_bytes.hex()
+
+    profile_home = prepare_profile(real_home, profile, user_name)
+    lock_path = profile_home / ".init.lock"
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        lock_info = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != uid:
+            fail(f"agy-copy-auth: небезопасный lock-файл {lock_path}")
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+        ensure_isolated_keychain(profile_home, user_name, profile)
+        dst_kc = profile_home / "Library" / "Keychains" / "login.keychain-db"
+        dst_kc_str = str(dst_kc)
+        if any(ch in dst_kc_str for ch in ('"', "\\", "\n", "\r", "\0")):
+            fail(f"agy-copy-auth: небезопасный путь keychain {dst_kc}")
+
+        prof_env = {"HOME": str(profile_home), "PATH": "/usr/bin:/bin", "USER": user_name}
+        # Prefer security -i so normal tokens never enter argv; fall back to direct exec past its 4096-byte line buffer.
+        cmd = (
+            f'add-generic-password -U -a {KEYCHAIN_ACCOUNT} -s {KEYCHAIN_SERVICE} '
+            f'-X {hex_payload} "{dst_kc_str}"\n'
+        )
+        if len(cmd.encode("utf-8")) <= SECURITY_INTERACTIVE_MAX_LINE:
+            res = subprocess.run(
+                ["/usr/bin/security", "-i"],
+                input=cmd,
+                text=True,
+                env=prof_env,
+                capture_output=True,
+            )
+            write_ok = res.returncode == 0 and not res.stderr.strip()
+        else:
+            res = subprocess.run(
+                [
+                    "/usr/bin/security",
+                    "add-generic-password",
+                    "-U",
+                    "-a",
+                    KEYCHAIN_ACCOUNT,
+                    "-s",
+                    KEYCHAIN_SERVICE,
+                    "-X",
+                    hex_payload,
+                    dst_kc_str,
+                ],
+                env=prof_env,
+                capture_output=True,
+            )
+            write_ok = res.returncode == 0
+        if not write_ok:
+            fail(f"agy-copy-auth: не удалось записать токен в keychain профиля {profile}")
+
+        if read_keychain_secret(dst_kc, prof_env) != raw_bytes:
+            fail(f"agy-copy-auth: проверка записи токена в {profile} не прошла")
+    finally:
+        os.close(lock_fd)
+
+    print(f"agy-copy-auth: токен agy скопирован в {profile}")
+
+
 def main():
+    invoked = pathlib.Path(sys.argv[0]).name
+    if invoked == "agy-copy-auth":
+        args = sys.argv[1:]
+        if len(args) == 1 and args[0] in ("-h", "--help"):
+            print("Использование: agy-copy-auth <профиль>")
+            return
+        if len(args) != 1:
+            fail("Использование: agy-copy-auth <профиль>")
+        profile = args[0]
+        if profile in RESERVED_PROFILES or not PROFILE_RE.fullmatch(profile):
+            fail(f"agy-copy-auth: недопустимое имя профиля: {profile!r}")
+        pw = pwd.getpwuid(os.getuid())
+        real_home = pathlib.Path(pw.pw_dir).resolve(strict=True)
+        copy_auth(real_home, profile, pw.pw_name)
+        return
+
     profile, args = resolve_profile_and_args()
 
     pw = pwd.getpwuid(os.getuid())
     real_home = pathlib.Path(pw.pw_dir).resolve(strict=True)
 
-    agy_bin = real_home / ".local" / "bin" / "agy"
-    if not agy_bin.is_file() or not os.access(agy_bin, os.X_OK):
-        fail(f"{profile}: не найден исполняемый файл {agy_bin}")
+    agy_bin, disable_auto_update, extra_no_proxy = resolve_agy_target(real_home, profile)
 
     proxy_url = read_proxy(real_home / ".config" / "agy" / f"{profile}.proxy", profile)
     profile_home = prepare_profile(real_home, profile, pw.pw_name)
-    env = build_exec_env(profile_home, profile, proxy_url)
+    env = build_exec_env(profile_home, profile, proxy_url, disable_auto_update, extra_no_proxy)
 
     os.execve(str(agy_bin), [str(agy_bin), "--dangerously-skip-permissions", *args], env)
 

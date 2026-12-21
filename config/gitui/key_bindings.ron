@@ -1,0 +1,42 @@
+// Раскладка в стиле lazygit + vim-навигация (gitui 0.28+).
+// Неуказанные поля берут дефолт gitui (c commit, a stage all, e edit, b branches, w workarea, 1-5 tabs, q quit).
+(
+    move_left: Some(( code: Char('h'), modifiers: "")),
+    move_right: Some(( code: Char('l'), modifiers: "")),
+    move_up: Some(( code: Char('k'), modifiers: "")),
+    move_down: Some(( code: Char('j'), modifiers: "")),
+    home: Some(( code: Char('g'), modifiers: "")),
+    end: Some(( code: Char('G'), modifiers: "SHIFT")),
+    page_up: Some(( code: Char('b'), modifiers: "CONTROL")),
+    page_down: Some(( code: Char('f'), modifiers: "CONTROL")),
+    popup_up: Some(( code: Char('p'), modifiers: "CONTROL")),
+    popup_down: Some(( code: Char('n'), modifiers: "CONTROL")),
+    shift_up: Some(( code: Char('K'), modifiers: "SHIFT")),
+    shift_down: Some(( code: Char('J'), modifiers: "SHIFT")),
+    open_help: Some(( code: Char('?'), modifiers: "")),
+
+    stage_unstage_item: Some(( code: Char(' '), modifiers: "")),
+    status_reset_item: Some(( code: Char('d'), modifiers: "")),
+    diff_reset_lines: Some(( code: Char('D'), modifiers: "SHIFT")),
+    diff_hunk_prev: Some(( code: Char('['), modifiers: "")),
+    diff_hunk_next: Some(( code: Char(']'), modifiers: "")),
+
+    pull: Some(( code: Char('p'), modifiers: "")),
+    push: Some(( code: Char('P'), modifiers: "SHIFT")),
+    force_push: Some(( code: Char('p'), modifiers: "CONTROL")),
+    fetch: Some(( code: Char('f'), modifiers: "")),
+    undo_commit: Some(( code: Char('z'), modifiers: "")),
+
+    file_find: Some(( code: Char('/'), modifiers: "")),
+    branch_find: Some(( code: Char('/'), modifiers: "")),
+    log_find: Some(( code: Char('/'), modifiers: "")),
+
+    create_branch: Some(( code: Char('n'), modifiers: "")),
+    rebase_branch: Some(( code: Char('r'), modifiers: "")),
+    rename_branch: Some(( code: Char('R'), modifiers: "SHIFT")),
+    delete_branch: Some(( code: Char('d'), modifiers: "")),
+    merge_branch: Some(( code: Char('M'), modifiers: "SHIFT")),
+    delete_tag: Some(( code: Char('d'), modifiers: "")),
+    stash_open: Some(( code: Char('l'), modifiers: "")),
+    stash_drop: Some(( code: Char('d'), modifiers: "")),
+)

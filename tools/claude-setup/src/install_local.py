@@ -96,7 +96,7 @@ def preflight(home, base):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise RuntimeError("Unsafe home directory")
     directories = [base, base / "runtime", base / "runtime/host-bin", base / "state",
-                   base / "home", base / "tmp", base / "versions", base / "home/.claude",
+                   base / "home", base / "tmp", base / "staging", base / "versions", base / "home/.claude",
                    home / ".config/claude-guard", home / ".local/bin"]
     for directory in directories:
         check_path(home, directory, directory=True)
@@ -230,7 +230,7 @@ def _install(home):
     base = home / ".local/share/claude-guard"
     marker = base / ".owner"
     config_data, claude_settings = preflight(home, base)
-    for directory in (base, base / "runtime", base / "state", base / "home", base / "tmp", base / "versions",
+    for directory in (base, base / "runtime", base / "state", base / "home", base / "tmp", base / "staging", base / "versions",
                       home / ".config/claude-guard", base / "home/.claude"):
         private_directory(directory)
     if not marker.exists():

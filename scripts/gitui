@@ -1,0 +1,48 @@
+#!/bin/sh
+set -euf
+
+# libgit2 (gitui) ignores IdentityAgent in ~/.ssh/config and reads only SSH_AUTH_SOCK.
+# Wrapping gitui guarantees 1Password auth in already-open panes, tmux popups, and non-login callers.
+onepass_sock="${HOME:-}/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+if [ ! -S "$onepass_sock" ]; then
+  user_name=$(/usr/bin/id -un 2>/dev/null || true)
+  if [ -n "$user_name" ]; then
+    user_sock="/Users/$user_name/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+    if [ -S "$user_sock" ]; then
+      onepass_sock="$user_sock"
+    fi
+  fi
+fi
+
+if [ -S "$onepass_sock" ]; then
+  case "${SSH_AUTH_SOCK:-}" in
+    ""|/var/run/com.apple.launchd.*|/private/var/run/com.apple.launchd.*|/tmp/com.apple.launchd.*|/private/tmp/com.apple.launchd.*)
+      export SSH_AUTH_SOCK="$onepass_sock"
+      ;;
+  esac
+fi
+
+real_gitui=""
+old_ifs=$IFS
+IFS=:
+for dir in ${PATH:-} /opt/homebrew/bin /usr/local/bin /usr/bin /bin; do
+  case "$dir" in
+    /*) ;;
+    *) continue ;;
+  esac
+  cand="$dir/gitui"
+  [ -x "$cand" ] && [ ! -d "$cand" ] || continue
+  if [ -e "$0" ] && [ "$cand" -ef "$0" ]; then
+    continue
+  fi
+  real_gitui="$cand"
+  break
+done
+IFS=$old_ifs
+
+if [ -z "$real_gitui" ]; then
+  printf 'gitui: binary not found in PATH\n' >&2
+  exit 127
+fi
+
+exec "$real_gitui" "$@"

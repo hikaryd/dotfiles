@@ -79,7 +79,7 @@ workspace_rules = [
 app_rules = [
   # Floating: настройки браузеров
   { app_name = "Safari", title_regex = "^(General|(Tab|Password|Website|Extension)s|AutoFill|Se(arch|curity)|Privacy|Advance|Preferences|Настройки)$", floating = true, workspace = "1" },
-  { app_name = "Brave Browser", title_regex = "^(General|Tabs?|Passwords?|Websites?|Extensions?|AutoFill|Search|Security|Privacy|Advance|Preferences|Settings)$", floating = true, workspace = "1" },
+  { app_name = "Helium", title_regex = "^(General|Tabs?|Passwords?|Websites?|Extensions?|AutoFill|Search|Security|Privacy|Advance|Preferences|Settings)$", floating = true, workspace = "1" },
 
   # Floating: системные
   { app_name = "1Password", floating = true },
@@ -91,7 +91,7 @@ app_rules = [
   { app_name = "Control Center", floating = true },
 
   # "1": браузеры
-  { app_id = "com.brave.Browser", workspace = "1" },
+  { app_id = "net.imput.helium", workspace = "1" },
 
   # "2": музыка
   { app_id = "rocks.spotifast.Spotifast", workspace = "2" },

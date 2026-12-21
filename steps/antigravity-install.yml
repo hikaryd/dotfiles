@@ -7,6 +7,10 @@
       path: scripts/agy-profile
       create: true
       force: true
+    ~/.local/bin/agy-copy-auth:
+      path: scripts/agy-profile
+      create: true
+      force: true
     ~/.config/dots/agy-install-update.sh:
       path: scripts/agy-install-update.sh
       create: true

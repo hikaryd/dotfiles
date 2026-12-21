@@ -94,7 +94,7 @@ func diagnose(root, userHome string) ([]doctorCheck, error) {
 			add("OK", l.destination, "Managed link resolves correctly")
 		}
 	}
-	for _, name := range []string{"zsh", "git", "dots-tools", "tmux", "sesh", "nvim", "dots", "zoxide", "eza", "bat", "rg", "fd", "yazi", "lazygit", "atuin"} {
+	for _, name := range []string{"zsh", "git", "dots-tools", "tmux", "sesh", "nvim", "dots", "kd", "kdash", "zoxide", "eza", "bat", "rg", "fd", "yazi", "gitui", "atuin"} {
 		status, detail := "OK", "Available"
 		if !available(name) {
 			status, detail = "WARN", "Not on PATH"
