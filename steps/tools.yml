@@ -117,13 +117,13 @@
       description: Плагины yazi
       stdout: true
       stderr: true
-    - command: DISABLE_TELEMETRY=1 npx --yes skills@1.7.4 add https://github.com/heydamir/unslop/tree/a6f121eee5f29c2f74976b75456feae8b66afb3a --global --agent universal --skill unslop --yes
+    - command: bash scripts/pinned-skill-install.sh https://github.com/heydamir/unslop.git a6f121eee5f29c2f74976b75456feae8b66afb3a unslop
       description: Навык Unslop
       stdout: true
       stderr: true
     - command: |
         set -eu
-        DISABLE_TELEMETRY=1 npx --yes skills@1.7.4 add https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/tree/a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5 --global --agent universal --skill ui-ux-pro-max --yes
+        bash scripts/pinned-skill-install.sh https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5 ui-ux-pro-max
         # Upstream paths only resolve for the Claude plugin install.
         sed -i '' "s|\${CLAUDE_PLUGIN_ROOT}/.claude/skills/ui-ux-pro-max|$HOME/.agents/skills/ui-ux-pro-max|g" "$HOME/.agents/skills/ui-ux-pro-max/SKILL.md"
         # The upstream description claims all UI work and competes with the narrower design skills.
