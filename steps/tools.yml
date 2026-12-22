@@ -126,6 +126,8 @@
         DISABLE_TELEMETRY=1 npx --yes skills@1.7.4 add https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/tree/a38d04c3d5c298c851dbe5e6ee1965ee3de42cb5 --global --agent universal --skill ui-ux-pro-max --yes
         # Upstream paths only resolve for the Claude plugin install.
         sed -i '' "s|\${CLAUDE_PLUGIN_ROOT}/.claude/skills/ui-ux-pro-max|$HOME/.agents/skills/ui-ux-pro-max|g" "$HOME/.agents/skills/ui-ux-pro-max/SKILL.md"
+        # The upstream description claims all UI work and competes with the narrower design skills.
+        sed -i '' 's|^description: .*|description: "UI/UX design intelligence with searchable local data: styles, palettes, font pairings, UX guidelines, icons, charts and stack-specific advice. Use when designing or building new pages, components or design systems, or choosing style, color, typography, layout or charts. For UI that looks AI-generated use unslop, for interaction and animation polish use emil-design-eng, for guideline or accessibility review use web-design-guidelines."|' "$HOME/.agents/skills/ui-ux-pro-max/SKILL.md"
       description: Навык UI UX Pro Max
       stdout: true
       stderr: true
