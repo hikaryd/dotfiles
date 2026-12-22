@@ -2,8 +2,11 @@
   "permissions": {
     "deny": ["mcp__peekaboo__agent", "mcp__peekaboo__analyze", "mcp__peekaboo__browser"]
   },
-  "model": "fable",
+  "model": "opus",
   "modelSettings": {
+    "claude-opus-5-6": {
+      "effortLevel": "high"
+    },
     "claude-opus-5-5": {
       "effortLevel": "high"
     },

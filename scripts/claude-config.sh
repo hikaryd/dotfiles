@@ -158,7 +158,7 @@ def main():
     if update_json(profile / ".claude.json", apply_mcp):
         changes.append("MCP")
 
-    # Under the guard ~/.claude/rules is only a project-level directory, where links leaving the project are skipped.
+    # The guard sets CLAUDE_CONFIG_DIR, so user rules load from the profile; ~/.claude/rules may not load at all.
     for kind in ("rules", "agents"):
         destination = directory(profile / kind)
         for source in sorted((repo / kind).glob("*.md")):
