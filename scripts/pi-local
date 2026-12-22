@@ -4,11 +4,73 @@
 set -euo pipefail
 
 # Absolute path: shells alias pi to this script, and the Nushell bridge puts that alias first in PATH.
-real_pi=/opt/homebrew/bin/pi
+real_pi=$HOME/.local/bin/pi-bolt
 splash_bin=/opt/homebrew/bin/splash
-case ${1-} in
-install | remove | uninstall | update | list | config | auth | mcp | -h | --help | -v | --version) exec "$real_pi" "$@" ;;
-esac
+[ -x "$real_pi" ] || { echo "pi-local: не найден $real_pi (запусти ./install)" >&2; exit 1; }
+
+# Two-pass check mirroring Pi-Bolt's --agent-dir stripping, subcommand dispatch, and exit-only flags.
+should_passthrough() {
+  [ "$#" -eq 0 ] && return 1
+  local -a raw=("$@") stripped=()
+  local i=0 n=${#raw[@]} arg val
+  while [ "$i" -lt "$n" ]; do
+    arg=${raw[i]}
+    case $arg in
+    --)
+      while [ "$i" -lt "$n" ]; do
+        stripped+=("${raw[i]}")
+        i=$((i + 1))
+      done
+      break
+      ;;
+    --agent-dir)
+      i=$((i + 1))
+      [ "$i" -lt "$n" ] && [ -n "${raw[i]//[[:space:]]/}" ] || return 0
+      i=$((i + 1))
+      continue
+      ;;
+    --agent-dir=*)
+      val=${arg#--agent-dir=}
+      [ -n "${val//[[:space:]]/}" ] || return 0
+      i=$((i + 1))
+      continue
+      ;;
+    esac
+    stripped+=("$arg")
+    i=$((i + 1))
+  done
+
+  n=${#stripped[@]}
+  [ "$n" -eq 0 ] && return 1
+  case ${stripped[0]} in
+  install | remove | uninstall | update | list | config | auth | mcp | compile | doctor | remote-control | service | mobile-ui)
+    return 0
+    ;;
+  esac
+
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    arg=${stripped[i]}
+    case $arg in
+    --) break ;;
+    -h | --help | -v | --version | --list-models)
+      return 0
+      ;;
+    --export)
+      if [ $((i + 1)) -lt "$n" ]; then
+        i=$((i + 1))
+        [ -n "${stripped[i]}" ] && return 0
+      fi
+      ;;
+    --provider | --model | --api-key | --system-prompt | --append-system-prompt | --name | -n | --session | --session-id | --fork | --session-dir | --models | --tools | -t | --exclude-tools | -xt | --thinking | --extension | -e | --skill | --prompt-template | --theme)
+      i=$((i + 1))
+      ;;
+    esac
+    i=$((i + 1))
+  done
+  return 1
+}
+should_passthrough "$@" && exec "$real_pi" "$@"
 
 port=9939
 url=http://127.0.0.1:$port

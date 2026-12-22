@@ -226,6 +226,7 @@ cat <<EOF
    · Go runtime:     ~/.local/share/dots/bin/dots-tools
    · Claude:         ~/.local/share/claude-guard, ~/.config/claude-guard, ~/.local/bin/{claude,claude-setup,claude-browser,cs}, ~/.claude/settings.json
    · Antigravity:    ~/.local/bin/agy, ~/.gemini/config/plugins/dots, ~/.local/share/serena, ~/.agy-powerline, ~/.local/share/agy-profiles
+   · Pi-Bolt:        ~/.pi-bolt, ~/.local/bin/pi-bolt
    · навыки и MCP:   ~/.agents/skills/, npm uninstall -g @dzhng/jevgrep, docker image sharp-search
    · Zathura / Bat:  Cellar-ссылка libpdf-poppler.dylib, ~/.cache/bat
    · rustup/cargo:   cargo uninstall xtop; rustup self uninstall (~/.rustup, ~/.cargo)

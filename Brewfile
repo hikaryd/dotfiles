@@ -120,7 +120,6 @@ brew "sesh"
 brew "acsandmann/tap/rift"
 brew "fastfetch"    
 brew "ffmpeg"    
-brew "pi-coding-agent"
 brew "incoai/tap/splash"
 
 # Дополнения для bat

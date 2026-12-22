@@ -3,6 +3,10 @@
       description: Пакеты Homebrew из Brewfile
       stdout: true
       stderr: true
+    - command: bash scripts/pi-bolt-install.sh
+      description: Pi-Bolt (установка и обновление)
+      stdout: true
+      stderr: true
     - command: |
         # homebrew-zathura не находит плагины сам (zegervdv/homebrew-zathura#19).
         # Ссылка живёт в Cellar, после brew upgrade zathura шаг нужно повторить.
