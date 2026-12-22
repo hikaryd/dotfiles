@@ -1,0 +1,991 @@
+#!/usr/bin/env python3
+"""Unified launcher, bootstrapper & bridge controller for the anclav work sandbox."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+import pathlib
+import pwd
+import re
+import shlex
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import warnings
+
+BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
+SRC_DIR = BASE_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
+
+from sync_guest_config import sync_into_guest  # noqa: E402
+
+
+def real_user_home() -> str:
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def config_path() -> pathlib.Path:
+    override = os.environ.get("ANCLAV_WORK_CONFIG", "").strip()
+    if override:
+        return pathlib.Path(override)
+    return pathlib.Path(real_user_home()) / ".config/anclav-work/config.json"
+
+
+def expand_host_path(cfg: dict, raw: str) -> pathlib.Path:
+    if raw == "~":
+        return pathlib.Path(cfg["real_home"])
+    if raw.startswith("~/"):
+        return pathlib.Path(cfg["real_home"]) / raw[2:].lstrip("/")
+    return pathlib.Path(raw)
+
+
+def load_config() -> dict:
+    p = config_path()
+    if not p.is_file():
+        raise RuntimeError(
+            f"Config not found: {p}\n"
+            "Run tools/anclav-work/install.sh (or ./install -c steps/anclav.yml) first."
+        )
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    cfg["real_home"] = cfg.get("real_home") or real_user_home()
+    cfg["run_dir"] = str(expand_host_path(cfg, cfg.get("run_dir") or "~/.local/share/anclav-work/run"))
+    cfg["dots_dir"] = str(expand_host_path(cfg, cfg.get("dots_dir") or "~/dots"))
+    cfg["ssh_agent"]["upstream_sock"] = str(expand_host_path(cfg, cfg["ssh_agent"]["upstream_sock"]))
+    return cfg
+
+
+def anclav_env(cfg: dict) -> dict[str, str]:
+    env = dict(os.environ)
+    env["HOME"] = cfg["real_home"]
+    return env
+
+
+def fnv1a_short(name: str) -> str:
+    h = 0xCBF29CE484222325
+    for b in name.encode("utf-8"):
+        h = ((h ^ b) * 0x0100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"[:12]
+
+
+def anclav_home(cfg: dict) -> pathlib.Path:
+    return pathlib.Path(cfg["real_home"]) / "Library/Application Support/Anclav"
+
+
+def profile_meta(cfg: dict) -> dict:
+    p = anclav_home(cfg) / "profiles" / cfg["profile"] / "profile.json"
+    if not p.is_file():
+        raise RuntimeError(f"Profile {cfg['profile']!r} not found at {p}. Run `anclav-work bootstrap`.")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def ssh_quote_opt_path(path: pathlib.Path) -> str:
+    s = str(path)
+    if any(ch in s for ch in ('"', "\n", "\r")):
+        raise ValueError(f"Unsupported character in SSH option path: {s}")
+    return f'"{s}"'
+
+
+def ssh_base_cmd(cfg: dict, *, tty: bool = False, extra_opts: list[str] | None = None) -> tuple[list[str], str]:
+    ah = anclav_home(cfg)
+    prof = cfg["profile"]
+    meta = profile_meta(cfg)
+    dev = meta["device"]
+    guest_user = dev["user"]
+    hostname = dev["hostname"]
+    machine_id = dev["machine_id"]
+
+    sock = ah / "run" / fnv1a_short(prof) / "ssh.sock"
+    key = ah / "profiles" / prof / "id_ed25519"
+    known_hosts = ah / "profiles" / prof / "known_hosts"
+    proxy_cmd = f"{shlex.quote(cfg['anclav_bin'])} proxy {shlex.quote(str(sock))} --profile {shlex.quote(prof)}"
+    strict_mode = "yes" if known_hosts.is_file() and known_hosts.stat().st_size > 0 else "accept-new"
+
+    cmd = [
+        "/usr/bin/ssh",
+        "-F", "none",
+        "-i", str(key),
+        "-o", "IdentitiesOnly=yes",
+        "-o", "ForwardAgent=no",
+        "-o", "ForwardX11=no",
+        "-o", f"StrictHostKeyChecking={strict_mode}",
+        "-o", "LogLevel=ERROR",
+        "-o", "SendEnv=-*",
+        "-o", "IgnoreUnknown=ObscureKeystrokeTiming",
+        "-o", "ObscureKeystrokeTiming=no",
+        "-o", f"UserKnownHostsFile={ssh_quote_opt_path(known_hosts)}",
+        "-o", f"HostKeyAlias=machine-{machine_id}",
+        "-o", f"ProxyCommand={proxy_cmd}",
+    ]
+    if tty:
+        cmd.append("-t")
+    else:
+        cmd.extend(["-o", "BatchMode=yes"])
+    if extra_opts:
+        cmd.extend(extra_opts)
+    cmd.append(f"{guest_user}@{hostname}")
+    return cmd, guest_user
+
+
+def run_anclav(cfg: dict, *args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [cfg["anclav_bin"], *args],
+        env=anclav_env(cfg),
+        check=check,
+        capture_output=capture,
+        text=True,
+    )
+
+
+@contextmanager
+def work_lock(cfg: dict):
+    run_dir = pathlib.Path(cfg["run_dir"])
+    run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(run_dir, 0o700)
+    with open(run_dir / "work.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield run_dir
+
+
+def pid_alive(pid_file: pathlib.Path, expected_substr: str) -> int | None:
+    if not pid_file.is_file():
+        return None
+    try:
+        pid = int(pid_file.read_text().strip())
+    except ValueError:
+        return None
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return None
+    r = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True)
+    if expected_substr not in r.stdout:
+        return None
+    return pid
+
+
+def _signal_group(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except OSError:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+
+def stop_daemon(pid_file: pathlib.Path, expected_substr: str) -> bool:
+    pid = pid_alive(pid_file, expected_substr)
+    if pid is None:
+        pid_file.unlink(missing_ok=True)
+        return False
+    _signal_group(pid, signal.SIGTERM)
+    for _ in range(90):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    else:
+        _signal_group(pid, signal.SIGKILL)
+        for _ in range(10):
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(0.05)
+    pid_file.unlink(missing_ok=True)
+    return True
+
+
+def remove_stale_owned_socket(path: pathlib.Path) -> None:
+    if path.exists() or path.is_symlink():
+        info = path.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError(f"Refusing to remove non-owned socket path: {path}")
+        path.unlink(missing_ok=True)
+
+
+def unix_socket_connectable(path: pathlib.Path) -> bool:
+    if not path.exists():
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1.0)
+    try:
+        s.connect(str(path))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def spawn_daemon(cmd: list[str], pid_file: pathlib.Path, log_file: pathlib.Path, env: dict[str, str] | None = None) -> int:
+    pid_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(log_file, "ab") as log:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+            close_fds=True,
+            env=env,
+        )
+    pid_file.write_text(f"{proc.pid}\n", encoding="utf-8")
+    os.chmod(pid_file, 0o600)
+    return proc.pid
+
+
+def vm_running(cfg: dict) -> bool:
+    r = run_anclav(cfg, "list", check=False, capture=True)
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if parts and parts[0] == cfg["profile"] and "running" in line.lower():
+            return True
+    return False
+
+
+def ensure_vm_started(cfg: dict) -> None:
+    if not vm_running(cfg):
+        print(f"Starting anclav profile '{cfg['profile']}'...")
+        run_anclav(cfg, "start", cfg["profile"])
+
+
+def ssh_agent_config_digest(cfg: dict) -> str:
+    agent_cfg = cfg["ssh_agent"]
+    data = json.dumps(
+        {
+            "upstream_sock": agent_cfg["upstream_sock"],
+            "allow_all": bool(agent_cfg.get("allow_all")),
+            "allowed_fingerprints": sorted(agent_cfg.get("allowed_fingerprints", [])),
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def ensure_ssh_agent_filter(cfg: dict) -> pathlib.Path:
+    run_dir = pathlib.Path(cfg["run_dir"])
+    sock = run_dir / "git-agent.sock"
+    pid_file = run_dir / "ssh-agent-filter.pid"
+    cfg_file = run_dir / "ssh-agent-filter.cfg"
+    want_digest = ssh_agent_config_digest(cfg)
+    cur_digest = cfg_file.read_text(encoding="utf-8").strip() if cfg_file.is_file() else ""
+    if cur_digest == want_digest and pid_alive(pid_file, "ssh_agent_filter.py") and unix_socket_connectable(sock):
+        return sock
+    stop_daemon(pid_file, "ssh_agent_filter.py")
+    cfg_file.unlink(missing_ok=True)
+    remove_stale_owned_socket(sock)
+    agent_cfg = cfg["ssh_agent"]
+    if agent_cfg.get("allow_all"):
+        filter_args = ["--allow-all"]
+    else:
+        fps = list(agent_cfg.get("allowed_fingerprints", []))
+        filter_args = ["--", *fps] if fps else ["--allow-none"]
+    cmd = [
+        sys.executable,
+        str(SRC_DIR / "ssh_agent_filter.py"),
+        str(sock),
+        agent_cfg["upstream_sock"],
+        *filter_args,
+    ]
+    spawn_daemon(cmd, pid_file, run_dir / "ssh-agent-filter.log")
+    try:
+        for _ in range(50):
+            if not pid_alive(pid_file, "ssh_agent_filter.py"):
+                raise RuntimeError("ssh_agent_filter exited unexpectedly; see run/ssh-agent-filter.log")
+            if unix_socket_connectable(sock):
+                cfg_file.write_text(want_digest + "\n", encoding="utf-8")
+                os.chmod(cfg_file, 0o600)
+                return sock
+            time.sleep(0.1)
+        raise RuntimeError("ssh_agent_filter failed to become ready; see run/ssh-agent-filter.log")
+    except BaseException:
+        stop_daemon(pid_file, "ssh_agent_filter.py")
+        raise
+
+
+def _file_stat_token(path: pathlib.Path) -> list[int] | None:
+    try:
+        st = path.lstat()
+        return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
+
+
+def mcp_bridge_config_digest(cfg: dict) -> str:
+    enabled = [e for e in cfg.get("mcps", []) if e.get("enabled", True)]
+    token_meta = []
+    for e in enabled:
+        if e.get("kind") == "http_corp_safe":
+            tf = expand_host_path(cfg, e["token_file"]) if e.get("token_file") else None
+            ts = expand_host_path(cfg, e["token_source"]) if e.get("token_source") else None
+            token_meta.append([e["name"], _file_stat_token(tf) if tf else None, _file_stat_token(ts) if ts else None])
+    payload = json.dumps({"mcps": enabled, "tokens": token_meta}, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def ensure_mcp_bridge(cfg: dict) -> list[pathlib.Path]:
+    run_dir = pathlib.Path(cfg["run_dir"])
+    pid_file = run_dir / "mcp-host-bridge.pid"
+    cfg_file = run_dir / "mcp-host-bridge.cfg"
+    expected_socks = [
+        run_dir / f"mcp-{e['name']}.sock"
+        for e in cfg.get("mcps", [])
+        if e.get("enabled", True)
+    ]
+    if not expected_socks:
+        stop_daemon(pid_file, "mcp_host_bridge.py")
+        cfg_file.unlink(missing_ok=True)
+        for p in run_dir.glob("mcp-*.sock"):
+            remove_stale_owned_socket(p)
+        return []
+    want_digest = mcp_bridge_config_digest(cfg)
+    cur_digest = cfg_file.read_text(encoding="utf-8").strip() if cfg_file.is_file() else ""
+    if (
+        cur_digest == want_digest
+        and pid_alive(pid_file, "mcp_host_bridge.py")
+        and all(unix_socket_connectable(p) for p in expected_socks)
+    ):
+        return expected_socks
+    stop_daemon(pid_file, "mcp_host_bridge.py")
+    cfg_file.unlink(missing_ok=True)
+    for p in run_dir.glob("mcp-*.sock"):
+        remove_stale_owned_socket(p)
+    venv_py = BASE_DIR / ".venv/bin/python"
+    cmd = [str(venv_py), str(SRC_DIR / "mcp_host_bridge.py"), str(config_path())]
+    spawn_daemon(cmd, pid_file, run_dir / "mcp-host-bridge.log", env=anclav_env(cfg))
+    try:
+        for _ in range(150):
+            if not pid_alive(pid_file, "mcp_host_bridge.py"):
+                raise RuntimeError("mcp_host_bridge exited unexpectedly; see run/mcp-host-bridge.log")
+            if all(unix_socket_connectable(p) for p in expected_socks):
+                cfg_file.write_text(want_digest + "\n", encoding="utf-8")
+                os.chmod(cfg_file, 0o600)
+                return expected_socks
+            time.sleep(0.1)
+        raise RuntimeError("mcp_host_bridge failed to become ready; see run/mcp-host-bridge.log")
+    except BaseException:
+        stop_daemon(pid_file, "mcp_host_bridge.py")
+        raise
+
+
+def tunnel_forward_args(cfg: dict, guest_user: str) -> list[str]:
+    run_dir = pathlib.Path(cfg["run_dir"])
+    args: list[str] = [
+        "-N",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=3",
+    ]
+    guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
+    args.extend(["-R", f"{guest_agent}:{run_dir / 'git-agent.sock'}"])
+
+    g = cfg["git"]
+    corp_host = (g.get("corp_ssh_host") or "").strip()
+    if corp_host:
+        args.extend([
+            "-R",
+            f"127.0.0.1:{int(g.get('corp_ssh_guest_port', 2222))}:{corp_host}:{int(g.get('corp_ssh_remote_port', 22))}",
+        ])
+
+    for entry in cfg.get("mcps", []):
+        if not entry.get("enabled", True):
+            continue
+        sock = run_dir / f"mcp-{entry['name']}.sock"
+        args.extend(["-R", f"127.0.0.1:{int(entry['guest_port'])}:{sock}"])
+    return args
+
+
+def run_tunnel_supervisor(cfg: dict) -> int:
+    stop = False
+    active_child: subprocess.Popen | None = None
+
+    def handle_sig(_signum, _frame):
+        nonlocal stop
+        stop = True
+        if active_child is not None and active_child.poll() is None:
+            try:
+                active_child.terminate()
+            except OSError:
+                pass
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    while not stop:
+        try:
+            if not vm_running(cfg):
+                time.sleep(2)
+                continue
+            base_cmd, guest_user = ssh_base_cmd(cfg)
+            guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
+            prep = subprocess.run(
+                [*base_cmd, f"mkdir -p -m 700 ~/.ssh && rm -f {shlex.quote(guest_agent)}"],
+                env=anclav_env(cfg),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if prep.returncode != 0:
+                time.sleep(2)
+                continue
+            if stop:
+                break
+            fwd_cmd, _ = ssh_base_cmd(cfg, extra_opts=tunnel_forward_args(cfg, guest_user))
+            active_child = subprocess.Popen(fwd_cmd, env=anclav_env(cfg), stdin=subprocess.DEVNULL)
+            while not stop and active_child.poll() is None:
+                time.sleep(0.25)
+            if stop and active_child.poll() is None:
+                active_child.terminate()
+                try:
+                    active_child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    active_child.kill()
+                break
+        except (subprocess.TimeoutExpired, OSError, RuntimeError) as exc:
+            print(f"tunnel-supervisor retry after error: {exc}", file=sys.stderr, flush=True)
+        finally:
+            active_child = None
+        if not stop:
+            time.sleep(2)
+    return 0
+
+
+def ensure_tunnels(cfg: dict) -> None:
+    run_dir = pathlib.Path(cfg["run_dir"])
+    pid_file = run_dir / "tunnel-supervisor.pid"
+    cfg_file = run_dir / "tunnel-supervisor.cfg"
+    base_cmd, guest_user = ssh_base_cmd(cfg)
+    guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
+    enabled_ports = [int(e["guest_port"]) for e in cfg.get("mcps", []) if e.get("enabled", True)]
+    want_digest = hashlib.sha256(
+        json.dumps(tunnel_forward_args(cfg, guest_user)).encode("utf-8")
+    ).hexdigest()
+    cur_digest = cfg_file.read_text(encoding="utf-8").strip() if cfg_file.is_file() else ""
+
+    def tunnel_ready() -> bool:
+        agent_probe = (
+            "python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); "
+            "s.settimeout(2); s.connect(sys.argv[1]); s.close()' "
+            + shlex.quote(guest_agent)
+        )
+        checks = [agent_probe]
+        for p in enabled_ports:
+            checks.append(f"curl -fsS --max-time 3 http://127.0.0.1:{p}/bridge-ping >/dev/null")
+        try:
+            r = subprocess.run(
+                [*base_cmd, " && ".join(checks)],
+                env=anclav_env(cfg),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            return r.returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    if cur_digest == want_digest and pid_alive(pid_file, "_tunnel-supervisor") and tunnel_ready():
+        return
+    stop_daemon(pid_file, "_tunnel-supervisor")
+    cfg_file.unlink(missing_ok=True)
+    cmd = [sys.executable, str(pathlib.Path(__file__).resolve()), "_tunnel-supervisor"]
+    spawn_daemon(cmd, pid_file, run_dir / "tunnel-supervisor.log", env=anclav_env(cfg))
+    try:
+        for _ in range(40):
+            if not pid_alive(pid_file, "_tunnel-supervisor"):
+                raise RuntimeError("tunnel-supervisor exited unexpectedly; see run/tunnel-supervisor.log")
+            if tunnel_ready():
+                cfg_file.write_text(want_digest + "\n", encoding="utf-8")
+                os.chmod(cfg_file, 0o600)
+                return
+            time.sleep(0.25)
+        raise RuntimeError("Reverse SSH tunnels did not become ready; see run/tunnel-supervisor.log")
+    except BaseException:
+        stop_daemon(pid_file, "_tunnel-supervisor")
+        raise
+
+
+def cmd_up(cfg: dict) -> None:
+    with work_lock(cfg):
+        ensure_vm_started(cfg)
+        ensure_ssh_agent_filter(cfg)
+        ensure_mcp_bridge(cfg)
+        ensure_tunnels(cfg)
+
+
+def cmd_down(cfg: dict, stop_vm: bool = False) -> None:
+    with work_lock(cfg) as run_dir:
+        stop_daemon(run_dir / "tunnel-supervisor.pid", "_tunnel-supervisor")
+        stop_daemon(run_dir / "mcp-host-bridge.pid", "mcp_host_bridge.py")
+        stop_daemon(run_dir / "ssh-agent-filter.pid", "ssh_agent_filter.py")
+        remove_stale_owned_socket(run_dir / "git-agent.sock")
+        for entry in cfg.get("mcps", []):
+            remove_stale_owned_socket(run_dir / f"mcp-{entry['name']}.sock")
+        if stop_vm and vm_running(cfg):
+            run_anclav(cfg, "stop", cfg["profile"])
+    print("Bridges stopped." + (" VM stopped." if stop_vm else ""))
+
+
+def cmd_sync_config(cfg: dict) -> None:
+    ensure_vm_started(cfg)
+    base_cmd, guest_user = ssh_base_cmd(cfg)
+    sync_into_guest(cfg, base_cmd, guest_user, env=anclav_env(cfg))
+
+
+def cmd_provision(cfg: dict) -> None:
+    cmd_up(cfg)
+    base_cmd, _ = ssh_base_cmd(cfg)
+    script = (SRC_DIR / "guest_provision.sh").read_text(encoding="utf-8")
+    subprocess.run([*base_cmd, "bash -s"], input=script, text=True, check=True, env=anclav_env(cfg))
+    print("Installing pinned claude-code harness via anclav...")
+    run_anclav(cfg, "harness", "install", cfg["profile"], "claude-code")
+    cmd_sync_config(cfg)
+
+
+def _read_private_json_file(path: pathlib.Path) -> dict | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise RuntimeError(f"Unsafe private settings file (must be owned regular 0600): {path}")
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            fd = -1
+            return json.loads(stream.read(1024 * 1024))
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _read_proxy_for_bootstrap(cfg: dict, explicit_exit: str | None) -> tuple[str, str | None]:
+    if explicit_exit:
+        raw = explicit_exit
+    else:
+        cg = pathlib.Path(cfg["real_home"]) / ".config/claude-guard/settings.json"
+        raw = ""
+        cg_data = _read_private_json_file(cg)
+        if isinstance(cg_data, dict):
+            raw = (cg_data.get("proxy_url") or "").strip()
+        if not raw:
+            if not sys.stdin.isatty():
+                raise RuntimeError("No proxy found in ~/.config/claude-guard/settings.json; pass --exit <url> or run interactively")
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                raw = getpass.getpass("Exit URL (http://user:pass@ip:port, socks5://..., or none): ").strip()
+    if raw in ("none", "system", "tor") or raw.startswith(("wireguard:", "ssh://")):
+        return raw, None
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme not in ("http", "socks5", "socks5h") or not parsed.hostname or not parsed.port:
+        raise RuntimeError(f"Unsupported exit URL scheme/format: {parsed.scheme!r}")
+    user = urllib.parse.unquote(parsed.username) if parsed.username is not None else None
+    password = urllib.parse.unquote(parsed.password) if parsed.password is not None else None
+    scheme = "socks5" if parsed.scheme == "socks5h" else parsed.scheme
+    host_part = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    host_port = f"{host_part}:{parsed.port}"
+    exit_url = f"{scheme}://{urllib.parse.quote(user, safe='')}@{host_port}" if user is not None else f"{scheme}://{host_port}"
+    return exit_url, password
+
+
+def cmd_bootstrap(cfg: dict, *, explicit_exit: str | None = None, skip_provision: bool = False) -> int:
+    env = anclav_env(cfg)
+    if not pathlib.Path(cfg["anclav_bin"]).is_file():
+        print("Installing anclav (macOS Apple Silicon)...")
+        subprocess.run(["/bin/sh", "-c", "curl -fsSL https://anclav.sh/install.sh | sh"], env=env, check=True)
+
+    images_dir = anclav_home(cfg) / "images"
+    has_image = images_dir.is_dir() and any(p.is_dir() and not p.name.startswith(".") for p in images_dir.iterdir())
+    if not has_image:
+        print("Downloading signed Debian 13 microVM image...")
+        run_anclav(cfg, "image-update")
+
+    fonts_iso = anclav_home(cfg) / "fonts/macos.iso"
+    if not fonts_iso.is_file() and pathlib.Path("/System/Library/Fonts").is_dir():
+        print("Building macOS font pack ISO for Camoufox...")
+        run_anclav(cfg, "browser", "fonts", "macos", "--from", "/System/Library/Fonts")
+
+    exit_url, password = _read_proxy_for_bootstrap(cfg, explicit_exit)
+    existing = run_anclav(cfg, "list", check=False, capture=True).stdout
+    profiles = [line.split()[0] for line in existing.splitlines() if line.strip()]
+    prof = cfg["profile"]
+    vm = cfg.get("vm", {})
+
+    fd, pw_path = tempfile.mkstemp(prefix="anclav-pw-")
+    try:
+        os.chmod(pw_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if password is not None:
+                f.write(password)
+        action = "set" if prof in profiles else "new"
+        args = [action, prof, "--exit", exit_url]
+        if exit_url.startswith(("http://", "socks5://", "ssh://")):
+            args += ["--names", "proxy"]
+        if password is not None:
+            args += ["--password-file", pw_path]
+        run_anclav(cfg, *args)
+    finally:
+        if os.path.exists(pw_path):
+            os.unlink(pw_path)
+
+    run_anclav(
+        cfg, "set", prof,
+        "--exit-pin", str(vm.get("exit_pin", "ip")),
+        "--cores", str(vm.get("cores", 6)),
+        "--memory", str(vm.get("memory", "10G")),
+        "--disk", str(vm.get("disk", "24G")),
+        "--timezone", str(vm.get("timezone", "Europe/London")),
+        "--locale", str(vm.get("locale", "en_GB.UTF-8")),
+        "--agents", "on",
+    )
+    run_anclav(
+        cfg, "browser-set", prof,
+        "--enable",
+        "--os", str(vm.get("browser_os", "macos")),
+        "--auto-geo", "on",
+        "--webrtc", "off",
+        "--ublock", "on",
+        "--timezone", str(vm.get("timezone", "Europe/London")),
+        "--languages", str(vm.get("browser_languages", "en-GB,en")),
+    )
+
+    if not skip_provision:
+        cmd_provision(cfg)
+    else:
+        cmd_up(cfg)
+        cmd_sync_config(cfg)
+    return cmd_verify(cfg)
+
+
+def sanitize_project_name(raw: str, max_len: int = 56) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip(".-")
+    cleaned = re.sub(r"-{2,}", "-", cleaned)[:max_len].rstrip(".-")
+    return cleaned or "project"
+
+
+def resolve_guest_workdir(cfg: dict, project_or_path: str) -> str:
+    with work_lock(cfg):
+        meta = profile_meta(cfg)
+        projects = meta.get("projects", [])
+        by_alias = {p["name"]: pathlib.Path(p["host_path"]).resolve() for p in projects if "name" in p and "host_path" in p}
+
+        if project_or_path in by_alias and "/" not in project_or_path and project_or_path not in (".", ".."):
+            return f"$HOME/work/{shlex.quote(project_or_path)}"
+
+        candidate = expand_host_path(cfg, project_or_path)
+        if candidate.exists():
+            real = candidate.resolve(strict=True)
+            if not real.is_dir():
+                raise RuntimeError(f"Not a directory: {real}")
+            for alias, attached_root in by_alias.items():
+                if real == attached_root:
+                    return f"$HOME/work/{shlex.quote(alias)}"
+                try:
+                    rel = real.relative_to(attached_root)
+                    return f"$HOME/work/{shlex.quote(alias)}/{shlex.quote(str(rel))}"
+                except ValueError:
+                    continue
+            alias = sanitize_project_name(real.name)
+            if alias in by_alias:
+                parent_part = sanitize_project_name(real.parent.name, max_len=24)
+                alias = sanitize_project_name(f"{parent_part}-{alias}")
+            i = 2
+            base_alias = alias
+            while alias in by_alias:
+                suffix = f"-{i}"
+                prefix = base_alias[: 56 - len(suffix)].rstrip(".-") or "project"
+                alias = f"{prefix}{suffix}"
+                i += 1
+            print(f"Attaching {real} as ~/work/{alias} (BLAKE3 sync)...")
+            cmd_attach(cfg, str(real), alias)
+            base_cmd, _ = ssh_base_cmd(cfg)
+            for _ in range(80):
+                r = subprocess.run(
+                    [*base_cmd, f"test -d $HOME/work/{shlex.quote(alias)}"],
+                    env=anclav_env(cfg),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if r.returncode == 0:
+                    return f"$HOME/work/{shlex.quote(alias)}"
+                time.sleep(0.25)
+            raise RuntimeError(
+                f"Attached {real} as {alias}, but ~/work/{alias} did not appear in the guest within 20s"
+            )
+
+        attached = ", ".join(sorted(by_alias)) or "none"
+        raise RuntimeError(
+            f"Project or directory not found: {project_or_path!r} (attached projects: {attached}; "
+            "pass a host directory like '.' or '~/dots' to attach automatically)"
+        )
+
+
+def cmd_shell(cfg: dict, project: str | None, remote_cmd: list[str] | None = None) -> int:
+    cmd_up(cfg)
+    base_cmd, _ = ssh_base_cmd(cfg, tty=True)
+    if project:
+        target = resolve_guest_workdir(cfg, project)
+        if remote_cmd:
+            inner = f"cd {target} && exec " + " ".join(shlex.quote(c) for c in remote_cmd)
+        else:
+            inner = f"cd {target} && exec bash -l"
+        full = [*base_cmd, f"bash -lc {shlex.quote(inner)}"]
+    elif remote_cmd:
+        inner = "exec " + " ".join(shlex.quote(c) for c in remote_cmd)
+        full = [*base_cmd, f"bash -lc {shlex.quote(inner)}"]
+    else:
+        full = base_cmd
+    os.execvpe(full[0], full, anclav_env(cfg))
+    return 0
+
+
+def cmd_attach(cfg: dict, host_dir: str, name: str | None) -> None:
+    real = expand_host_path(cfg, host_dir).resolve(strict=True)
+    alias = sanitize_project_name(name or real.name)
+    args = ["project", "add", cfg["profile"], str(real), f"--as={alias}"]
+    for pat in cfg.get("project_ignores", []):
+        args.extend(["--ignore", pat])
+    run_anclav(cfg, *args)
+
+
+def cmd_status(cfg: dict) -> None:
+    run_dir = pathlib.Path(cfg["run_dir"])
+    print(f"Profile:       {cfg['profile']} ({'running' if vm_running(cfg) else 'stopped'})")
+    print(f"SSH filter:    {'up' if pid_alive(run_dir / 'ssh-agent-filter.pid', 'ssh_agent_filter.py') else 'down'}")
+    print(f"MCP bridge:    {'up' if pid_alive(run_dir / 'mcp-host-bridge.pid', 'mcp_host_bridge.py') else 'down'}")
+    print(f"SSH tunnels:   {'up' if pid_alive(run_dir / 'tunnel-supervisor.pid', '_tunnel-supervisor') else 'down'}")
+    if vm_running(cfg):
+        base_cmd, guest_user = ssh_base_cmd(cfg)
+        guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
+        ports = " ".join(str(int(e["guest_port"])) for e in cfg.get("mcps", []) if e.get("enabled", True))
+        probe = (
+            f"SSH_AUTH_SOCK={shlex.quote(guest_agent)} ssh-add -l 2>&1 || true; "
+            f"for p in {ports}; do "
+            "  printf 'port %s: ' $p; curl -sS --max-time 3 http://127.0.0.1:$p/healthz 2>/dev/null || echo DOWN; echo ''; "
+            "done"
+        )
+        r = subprocess.run([*base_cmd, probe], env=anclav_env(cfg), capture_output=True, text=True)
+        print(r.stdout.strip())
+
+
+def cmd_verify(cfg: dict) -> int:
+    cmd_up(cfg)
+    prof = cfg["profile"]
+    failures = 0
+
+    print("=== 1. anclav probe (isolation) ===")
+    if run_anclav(cfg, "probe", prof, check=False).returncode != 0:
+        failures += 1
+    print("\n=== 2. anclav probe --reputation & ready (proxy + PinGate) ===")
+    if run_anclav(cfg, "probe", prof, "--reputation", check=False).returncode != 0:
+        failures += 1
+    if run_anclav(cfg, "ready", prof, check=False).returncode != 0:
+        failures += 1
+
+    base_cmd, guest_user = ssh_base_cmd(cfg)
+    guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
+    enabled_mcps = [(e["name"], int(e["guest_port"])) for e in cfg.get("mcps", []) if e.get("enabled", True)]
+    enabled_mcps_json = json.dumps(enabled_mcps)
+    allow_all = bool(cfg["ssh_agent"].get("allow_all"))
+    expected_keys = len(cfg["ssh_agent"].get("allowed_fingerprints", []))
+    key_check_line = (
+        'if [ "$KEY_COUNT" -lt 1 ]; then\n  echo "  FAIL: expected at least 1 SSH key from agent, got $KEY_COUNT"\n  FAIL=1\nfi'
+        if allow_all
+        else f'if [ "$KEY_COUNT" -ne {expected_keys} ]; then\n  echo "  FAIL: expected {expected_keys} allowlisted keys, got $KEY_COUNT"\n  FAIL=1\nfi'
+    )
+    guest_url_mcps = [
+        (name, entry["url"])
+        for name, entry in cfg.get("guest_mcps", {}).items()
+        if isinstance(entry, dict) and isinstance(entry.get("url"), str) and entry["url"]
+    ]
+    guest_url_checks = "".join(
+        f'CODE="$(curl -sS -o /dev/null -w "%{{http_code}}" --connect-timeout 5 --max-time 5 {shlex.quote(url)} 2>/dev/null || true)"\n'
+        'case "$CODE" in [1-5][0-9][0-9]) ;; *) CODE="000" ;; esac\n'
+        f'printf "  %s HTTPS status: %s\\n" {shlex.quote(name)} "$CODE"\n'
+        f'if [ "$CODE" = "000" ]; then printf "  FAIL: %s unreachable\\n" {shlex.quote(name)}; FAIL=1; fi\n'
+        for name, url in guest_url_mcps
+    )
+    corp_host = (cfg["git"].get("corp_ssh_host") or "").strip()
+    corp_check = (
+        f'CORP_OUT="$(ssh -n -o BatchMode=yes -o ConnectTimeout=10 -T git@{shlex.quote(corp_host)} 2>&1 || true)"\n'
+        'echo "$CORP_OUT"\n'
+        'echo "$CORP_OUT" | grep -qiE "Welcome|successfully authenticated" || { echo "  FAIL: corp git SSH auth"; FAIL=1; }\n'
+        if corp_host
+        else ""
+    )
+
+    verify_script = f"""set -u
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/go/bin:$HOME/go/bin:$PATH"
+export SSH_AUTH_SOCK={shlex.quote(guest_agent)}
+FAIL=0
+
+echo "=== 3. SSH agent inside VM ==="
+KEYS_OUT="$(ssh-add -l 2>&1)"
+echo "$KEYS_OUT"
+KEY_COUNT="$(printf '%s\\n' "$KEYS_OUT" | grep -c 'SHA256:' || true)"
+{key_check_line}
+
+echo "=== 4. Git SSH connectivity ==="
+GH_OUT="$(ssh -n -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com 2>&1 || true)"
+echo "$GH_OUT"
+echo "$GH_OUT" | grep -qi "successfully authenticated" || {{ echo "  FAIL: GitHub SSH auth"; FAIL=1; }}
+{corp_check}
+echo "=== 5. Bridged MCP servers inside VM ==="
+python3 - <<'PY' || FAIL=1
+import json, sys, urllib.request
+bad = 0
+for name, port in {enabled_mcps_json}:
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{{port}}/mcp",
+            data=json.dumps({{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-03-26","capabilities":{{}},"clientInfo":{{"name":"verify","version":"1.0"}}}}}}).encode(),
+            headers={{"Content-Type":"application/json","Accept":"application/json, text/event-stream"}},
+        )
+        with urllib.request.urlopen(req, timeout=20) as r:
+            sid = r.headers.get("mcp-session-id")
+            r.read()
+        hdrs = {{"Content-Type":"application/json","Accept":"application/json, text/event-stream"}}
+        if sid:
+            hdrs["mcp-session-id"] = sid
+        req2 = urllib.request.Request(
+            f"http://127.0.0.1:{{port}}/mcp",
+            data=json.dumps({{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}).encode(),
+            headers=hdrs,
+        )
+        with urllib.request.urlopen(req2, timeout=20) as r:
+            body = r.read().decode()
+        payload = None
+        for line in body.splitlines():
+            if line.startswith("data: "):
+                payload = json.loads(line[6:])
+                break
+        if payload is None and body.strip().startswith("{{"):
+            payload = json.loads(body)
+        tools = [t["name"] for t in (payload or {{}}).get("result", {{}}).get("tools", [])]
+        if not tools:
+            raise RuntimeError("empty tools list")
+        print(f"  {{name}}: OK (tools={{len(tools)}}, sample={{tools[:3]}})")
+    except Exception as e:
+        print(f"  {{name}}: FAIL ({{e}})")
+        bad += 1
+sys.exit(1 if bad else 0)
+PY
+
+echo "=== 6. Guest-native MCPs ==="
+{guest_url_checks}if [ -x "$HOME/.local/share/serena/venv/bin/serena" ]; then
+  echo "  serena: OK ($($HOME/.local/share/serena/venv/bin/serena --help 2>&1 | head -n 1))"
+else
+  echo "  serena: MISSING"
+  FAIL=1
+fi
+
+echo "=== 7. Guest runtimes & Claude Code ==="
+for bin_check in "claude --version" "python3 --version" "uv --version" "node --version" "go version" "cargo --version" "kubectl version --client" "podman --version"; do
+  name="${{bin_check%% *}}"
+  if ! raw="$($bin_check 2>&1)"; then
+    echo "  $name: MISSING"
+    FAIL=1
+    continue
+  fi
+  out="$(printf '%s\\n' "$raw" | head -n 1)"
+  printf "  %-8s %s\\n" "$name:" "$out"
+done
+
+exit $FAIL
+"""
+    r = subprocess.run([*base_cmd, "bash -s"], input=verify_script, text=True, env=anclav_env(cfg))
+    if r.returncode != 0:
+        failures += 1
+    if failures:
+        print(f"\nVERIFY FAILED ({failures} section(s) failed)", file=sys.stderr)
+        return 1
+    print("\nALL CHECKS PASSED")
+    return 0
+
+
+def main() -> int:
+    cfg = load_config()
+    if len(sys.argv) >= 2 and sys.argv[1] == "claude":
+        raw = sys.argv[2:]
+        project: str | None = None
+        if raw and raw[0] == "--":
+            extra = raw[1:]
+        elif raw and not raw[0].startswith("-"):
+            project = raw[0]
+            extra = raw[2:] if len(raw) > 1 and raw[1] == "--" else raw[1:]
+        else:
+            extra = raw
+        return cmd_shell(cfg, project, ["claude", *extra])
+
+    parser = argparse.ArgumentParser(prog="anclav-work", description="Manage the anclav work sandbox.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_boot = sub.add_parser("bootstrap")
+    p_boot.add_argument("--exit", dest="explicit_exit", default=None)
+    p_boot.add_argument("--skip-provision", action="store_true")
+    sub.add_parser("up")
+    p_down = sub.add_parser("down")
+    p_down.add_argument("--vm", action="store_true")
+    sub.add_parser("status")
+    sub.add_parser("provision")
+    sub.add_parser("sync-config")
+    sub.add_parser("verify")
+    sub.add_parser("projects")
+    p_sh = sub.add_parser("shell")
+    p_sh.add_argument("project", nargs="?")
+    p_cl = sub.add_parser("claude")
+    p_cl.add_argument("args", nargs=argparse.REMAINDER)
+    p_att = sub.add_parser("attach")
+    p_att.add_argument("host_dir")
+    p_att.add_argument("name", nargs="?")
+    p_br = sub.add_parser("browser")
+    p_br.add_argument("url", nargs="?")
+    sub.add_parser("_tunnel-supervisor")
+
+    ns = parser.parse_args()
+    if ns.cmd == "_tunnel-supervisor":
+        return run_tunnel_supervisor(cfg)
+    if ns.cmd == "bootstrap":
+        return cmd_bootstrap(cfg, explicit_exit=ns.explicit_exit, skip_provision=ns.skip_provision)
+    if ns.cmd == "up":
+        cmd_up(cfg)
+        print("anclav work sandbox is UP (VM + SSH agent proxy + MCP bridge + tunnels).")
+    elif ns.cmd == "down":
+        cmd_down(cfg, stop_vm=ns.vm)
+    elif ns.cmd == "status":
+        cmd_status(cfg)
+    elif ns.cmd == "provision":
+        cmd_provision(cfg)
+    elif ns.cmd == "sync-config":
+        cmd_sync_config(cfg)
+    elif ns.cmd == "verify":
+        return cmd_verify(cfg)
+    elif ns.cmd == "projects":
+        run_anclav(cfg, "project", "list", cfg["profile"])
+    elif ns.cmd == "attach":
+        cmd_attach(cfg, ns.host_dir, ns.name)
+    elif ns.cmd == "browser":
+        cmd_up(cfg)
+        args = ["browser", cfg["profile"]]
+        if ns.url:
+            args.extend(["--url", ns.url])
+        run_anclav(cfg, *args)
+    elif ns.cmd == "shell":
+        return cmd_shell(cfg, ns.project)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

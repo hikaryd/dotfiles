@@ -1,0 +1,34 @@
+anclav-work: изолированная Debian 13 microVM для Claude Code и других CLI-агентов (macOS Apple Silicon).
+
+Установка локальной обвязки из dots:
+  ./install -c steps/anclav.yml
+  (или напрямую: bash tools/anclav-work/install.sh)
+
+Первичная настройка на новой машине:
+  1. Отредактируйте приватный ~/.config/anclav-work/config.json
+     (git-идентичность, corp_ssh_host, ssh_key_names, нужные MCP).
+     При использовании corp-safe положите токен (0600) в ~/.config/anclav-work/corp-safe.token.
+  2. anclav-work bootstrap
+     Установит anclav (если нет), скачает Debian 13 образ, соберёт ISO шрифтов macOS,
+     создаст профиль work с прокси (возьмёт из ~/.config/claude-guard/settings.json или спросит скрыто),
+     включит PinGate (--exit-pin ip) и Camoufox, провижит тулчейны, Serena, Podman, БД, Claude Code и проверит всё.
+  3. Первый вход в аккаунт Claude: abrowser (Camoufox за тем же прокси), затем aclaude.
+
+Повседневная работа:
+  aclaude [dir|alias] [-- args...]   Claude Code в VM (по умолчанию ".", из ~ открывает ~ в VM)
+  ashell  [dir|alias]                shell в VM (по умолчанию ".")
+  abrowser [url]                     встроенный Camoufox за прокси профиля
+  anclav-work attach <dir> [alias]   подключить папку в ~/work/<alias> (BLAKE3 sync)
+  anclav-work projects               список подключённых папок
+  anclav-work sync-config            обновить git/SSH/MCP/правила/скиллы внутри VM
+  anclav-work status | verify        статус и сквозная проверка изоляции/прокси/Git/MCP
+  anclav-work down [--vm]            остановить мосты (с --vm также остановить VM)
+
+Карантин правок из VM (.git/hooks, .claude/settings*.json, .mcp.json):
+  anclav project diff work <alias> <path>
+  anclav project accept work <alias> <path> <sha256>
+
+Приватные файлы (вне репозитория):
+  ~/.config/anclav-work/config.json       личные хосты, git-данные, фильтры ключей и MCP
+  ~/.config/anclav-work/corp-safe.token   токен corp-safe (0600, не попадает в VM)
+  ~/.local/share/anclav-work/             установленный runtime, .venv и сокеты run/

@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
+WORK="$DIR/anclav-work"
+REAL_HOME="$(/usr/bin/python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
+
+if [ $# -eq 0 ]; then
+  cur="$(pwd -P)"
+  cur_home=""
+  if [ -n "${HOME:-}" ] && [ -d "$HOME" ]; then
+    cur_home="$(cd "$HOME" && pwd -P)"
+  fi
+  case "$cur" in
+    "/"|"$REAL_HOME"|"$cur_home"|"$REAL_HOME/.local/share"|"$REAL_HOME/.local/share/"*|"$REAL_HOME/.config"|"$REAL_HOME/.config/"*|"$REAL_HOME/Library"|"$REAL_HOME/Library/"*)
+      exec "$WORK" shell
+      ;;
+    *)
+      exec "$WORK" shell .
+      ;;
+  esac
+fi
+
+exec "$WORK" shell "$@"

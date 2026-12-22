@@ -1,0 +1,98 @@
+{
+  "anclav_bin": "/opt/homebrew/bin/anclav",
+  "profile": "work",
+  "dots_dir": "~/dots",
+  "run_dir": "~/.local/share/anclav-work/run",
+  "vm": {
+    "cores": 6,
+    "memory": "10G",
+    "disk": "24G",
+    "timezone": "Europe/London",
+    "locale": "en_GB.UTF-8",
+    "exit_pin": "ip",
+    "browser_os": "macos",
+    "browser_languages": "en-GB,en"
+  },
+  "ssh_agent": {
+    "upstream_sock": "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock",
+    "guest_sock_rel": ".ssh/git-agent.sock",
+    "allow_all": true,
+    "sync_ssh_hosts": true,
+    "allowed_fingerprints": []
+  },
+  "git": {
+    "user_name": "",
+    "user_email": "",
+    "personal_name": "",
+    "personal_email": "",
+    "corp_ssh_host": "",
+    "corp_ssh_remote_port": 22,
+    "corp_ssh_guest_port": 2222,
+    "ssh_key_names": [],
+    "github_ssh_rewrite_users": []
+  },
+  "mcps": [
+    {
+      "name": "corp-safe",
+      "enabled": false,
+      "kind": "http_corp_safe",
+      "guest_port": 18766,
+      "upstream_url": "http://127.0.0.1:8766",
+      "token_file": "~/.config/anclav-work/corp-safe.token"
+    },
+    {
+      "name": "sharp-search",
+      "enabled": true,
+      "kind": "stdio",
+      "guest_port": 18767,
+      "command": "/usr/local/bin/docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "--read-only",
+        "--tmpfs",
+        "/tmp",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--memory",
+        "512m",
+        "ghcr.io/belluxx/sharp-search-mcp:1.1.1@sha256:5c10827982aaa36aa45eb1b07d9ddaf3dffcf429b44ec591e4567ab8bc07f565"
+      ],
+      "env": {}
+    },
+    {
+      "name": "peekaboo",
+      "enabled": true,
+      "kind": "stdio",
+      "guest_port": 18768,
+      "command": "/opt/homebrew/bin/peekaboo",
+      "args": ["mcp", "--allow-foreground"],
+      "env": {
+        "PEEKABOO_DISABLE_TOOLS": "agent,analyze,browser"
+      }
+    }
+  ],
+  "guest_mcps": {
+    "firecrawl": {
+      "type": "http",
+      "url": "https://mcp.firecrawl.dev/v2/mcp-oauth"
+    }
+  },
+  "project_ignores": [
+    ".venv",
+    "venv",
+    "node_modules",
+    "target",
+    ".DS_Store",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".next",
+    "dist",
+    "build"
+  ]
+}
