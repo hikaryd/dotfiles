@@ -3,10 +3,11 @@
   "profile": "work",
   "dots_dir": "~/dots",
   "run_dir": "~/.local/share/anclav-work/run",
+  "clipboard_image_bridge": true,
   "vm": {
     "cores": 6,
     "memory": "10G",
-    "disk": "24G",
+    "disk": "80G",
     "timezone": "Europe/London",
     "locale": "en_GB.UTF-8",
     "exit_pin": "ip",
@@ -18,6 +19,7 @@
     "guest_sock_rel": ".ssh/git-agent.sock",
     "allow_all": true,
     "sync_ssh_hosts": true,
+    "tunnel_ssh_hosts": true,
     "allowed_fingerprints": []
   },
   "git": {
@@ -81,18 +83,22 @@
       "url": "https://mcp.firecrawl.dev/v2/mcp-oauth"
     }
   },
-  "project_ignores": [
-    ".venv",
-    "venv",
-    "node_modules",
-    "target",
-    ".DS_Store",
-    "__pycache__",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".next",
-    "dist",
-    "build"
-  ]
+  "agy_profiles": [
+    {
+      "name": "agy1",
+      "enabled": false,
+      "guest_port": 18781,
+      "proxy_file": "~/.config/agy/agy1.proxy"
+    },
+    {
+      "name": "agy2",
+      "enabled": false,
+      "guest_port": 18782,
+      "proxy_file": "~/.config/agy/agy2.proxy"
+    }
+  ],
+  "agy": {
+    "no_proxy_extra": []
+  },
+  "project_ignores": []
 }

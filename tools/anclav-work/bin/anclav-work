@@ -12,6 +12,7 @@ import os
 import pathlib
 import pwd
 import re
+import selectors
 import shlex
 import signal
 import socket
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 import warnings
 
@@ -27,7 +29,30 @@ BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 SRC_DIR = BASE_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 
-from sync_guest_config import sync_into_guest  # noqa: E402
+from session_import import (  # noqa: E402
+    extract_resume_session_id,
+    find_session_host_project,
+    import_project_sessions,
+    maybe_auto_import_resume_session,
+    normalize_uuid,
+)
+from sync_guest_config import (  # noqa: E402
+    AGY_PROFILE_NAME_RE,
+    AGY_RESERVED_PROFILES,
+    collect_ssh_tunnel_targets,
+    sync_into_guest,
+)
+
+AGY_SUBCOMMANDS = {
+    "acp", "agent", "agents", "agentview", "changelog", "conversations",
+    "help", "install", "login", "logout", "mcp", "mic-serve", "models",
+    "plugin", "plugins", "remote-control", "server", "update", "usage",
+}
+AGY_WORKSPACE_INDEPENDENT_SUBCOMMANDS = {
+    "changelog", "help", "install", "login", "logout", "mic-serve",
+    "models", "plugin", "plugins", "remote-control", "server", "update", "usage",
+}
+AGY_INFO_FLAGS = {"--version", "-v", "--help", "-h"}
 
 
 def real_user_home() -> str:
@@ -380,6 +405,159 @@ def ensure_mcp_bridge(cfg: dict) -> list[pathlib.Path]:
         raise
 
 
+def clipboard_image_enabled(cfg: dict) -> bool:
+    return bool(cfg.get("clipboard_image_bridge", True))
+
+
+def clipboard_socket_healthy(path: pathlib.Path) -> bool:
+    if not path.exists():
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    try:
+        s.connect(str(path))
+        s.sendall(b"PING\n")
+        buf = bytearray()
+        deadline = time.monotonic() + 2.0
+        while len(buf) < 9:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            s.settimeout(left)
+            chunk = s.recv(9 - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        return bytes(buf) == b"OK 4\npong"
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def ensure_clipboard_image_bridge(cfg: dict) -> pathlib.Path | None:
+    run_dir = pathlib.Path(cfg["run_dir"])
+    sock = run_dir / "clipboard-image.sock"
+    pid_file = run_dir / "clipboard-image-bridge.pid"
+    if not clipboard_image_enabled(cfg):
+        stop_daemon(pid_file, "clipboard_image_bridge.py")
+        remove_stale_owned_socket(sock)
+        return None
+    if pid_alive(pid_file, "clipboard_image_bridge.py") and clipboard_socket_healthy(sock):
+        return sock
+    stop_daemon(pid_file, "clipboard_image_bridge.py")
+    remove_stale_owned_socket(sock)
+    cmd = [sys.executable, str(SRC_DIR / "clipboard_image_bridge.py"), str(sock)]
+    spawn_daemon(cmd, pid_file, run_dir / "clipboard-image-bridge.log", env=anclav_env(cfg))
+    try:
+        for _ in range(50):
+            if not pid_alive(pid_file, "clipboard_image_bridge.py"):
+                raise RuntimeError("clipboard_image_bridge exited unexpectedly; see run/clipboard-image-bridge.log")
+            if clipboard_socket_healthy(sock):
+                return sock
+            time.sleep(0.1)
+        raise RuntimeError("clipboard_image_bridge failed to become ready; see run/clipboard-image-bridge.log")
+    except BaseException:
+        stop_daemon(pid_file, "clipboard_image_bridge.py")
+        raise
+
+
+def enabled_agy_profiles(cfg: dict) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for entry in cfg.get("agy_profiles", []):
+        if not isinstance(entry, dict) or not entry.get("enabled", True):
+            continue
+        name = str(entry.get("name", "")).strip()
+        if not name or name in AGY_RESERVED_PROFILES or not AGY_PROFILE_NAME_RE.fullmatch(name):
+            raise RuntimeError(f"Invalid agy profile name in config: {name!r}")
+        if name in seen:
+            raise RuntimeError(f"Duplicate agy profile name in config: {name!r}")
+        seen.add(name)
+        port = int(entry["guest_port"])
+        if not (1024 <= port <= 65535):
+            raise RuntimeError(f"Invalid guest_port for agy profile {name}: {port}")
+        proxy_file = str(entry.get("proxy_file") or f"~/.config/agy/{name}.proxy")
+        out.append({"name": name, "guest_port": port, "proxy_file": proxy_file})
+    return out
+
+
+def agy_proxy_config_digest(cfg: dict) -> str:
+    profiles = enabled_agy_profiles(cfg)
+    meta = []
+    for p in profiles:
+        pf = expand_host_path(cfg, p["proxy_file"])
+        meta.append([p["name"], p["guest_port"], str(pf), _file_stat_token(pf)])
+    return hashlib.sha256(json.dumps(meta, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def socks5_unix_socket_healthy(path: pathlib.Path) -> bool:
+    if not path.exists():
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    try:
+        s.connect(str(path))
+        s.sendall(b"\x05\x01\x00")
+        buf = bytearray()
+        deadline = time.monotonic() + 2.0
+        while len(buf) < 2:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            s.settimeout(left)
+            chunk = s.recv(2 - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        return bytes(buf) == b"\x05\x00"
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def ensure_agy_proxy_bridge(cfg: dict) -> list[pathlib.Path]:
+    run_dir = pathlib.Path(cfg["run_dir"])
+    pid_file = run_dir / "agy-proxy-bridge.pid"
+    cfg_file = run_dir / "agy-proxy-bridge.cfg"
+    profiles = enabled_agy_profiles(cfg)
+    expected_socks = [run_dir / f"agy-proxy-{p['name']}.sock" for p in profiles]
+    if not expected_socks:
+        stop_daemon(pid_file, "agy_proxy_bridge.py")
+        cfg_file.unlink(missing_ok=True)
+        for p in run_dir.glob("agy-proxy-*.sock"):
+            remove_stale_owned_socket(p)
+        return []
+    want_digest = agy_proxy_config_digest(cfg)
+    cur_digest = cfg_file.read_text(encoding="utf-8").strip() if cfg_file.is_file() else ""
+    if (
+        cur_digest == want_digest
+        and pid_alive(pid_file, "agy_proxy_bridge.py")
+        and all(socks5_unix_socket_healthy(s) for s in expected_socks)
+    ):
+        return expected_socks
+    stop_daemon(pid_file, "agy_proxy_bridge.py")
+    cfg_file.unlink(missing_ok=True)
+    for p in run_dir.glob("agy-proxy-*.sock"):
+        remove_stale_owned_socket(p)
+    cmd = [sys.executable, str(SRC_DIR / "agy_proxy_bridge.py"), str(config_path())]
+    spawn_daemon(cmd, pid_file, run_dir / "agy-proxy-bridge.log", env=anclav_env(cfg))
+    try:
+        for _ in range(50):
+            if not pid_alive(pid_file, "agy_proxy_bridge.py"):
+                raise RuntimeError("agy_proxy_bridge exited unexpectedly; see run/agy-proxy-bridge.log")
+            if all(socks5_unix_socket_healthy(s) for s in expected_socks):
+                cfg_file.write_text(want_digest + "\n", encoding="utf-8")
+                os.chmod(cfg_file, 0o600)
+                return expected_socks
+            time.sleep(0.1)
+        raise RuntimeError("agy_proxy_bridge failed to become ready; see run/agy-proxy-bridge.log")
+    except BaseException:
+        stop_daemon(pid_file, "agy_proxy_bridge.py")
+        raise
+
+
 def tunnel_forward_args(cfg: dict, guest_user: str) -> list[str]:
     run_dir = pathlib.Path(cfg["run_dir"])
     args: list[str] = [
@@ -391,6 +569,10 @@ def tunnel_forward_args(cfg: dict, guest_user: str) -> list[str]:
     guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
     args.extend(["-R", f"{guest_agent}:{run_dir / 'git-agent.sock'}"])
 
+    if clipboard_image_enabled(cfg):
+        guest_clip = f"/home/{guest_user}/.cache/anclav-work/clipboard-image.sock"
+        args.extend(["-R", f"{guest_clip}:{run_dir / 'clipboard-image.sock'}"])
+
     g = cfg["git"]
     corp_host = (g.get("corp_ssh_host") or "").strip()
     if corp_host:
@@ -399,11 +581,19 @@ def tunnel_forward_args(cfg: dict, guest_user: str) -> list[str]:
             f"127.0.0.1:{int(g.get('corp_ssh_guest_port', 2222))}:{corp_host}:{int(g.get('corp_ssh_remote_port', 22))}",
         ])
 
+    for target_host, target_port, guest_port in collect_ssh_tunnel_targets(cfg):
+        host_spec = f"[{target_host}]" if ":" in target_host else target_host
+        args.extend(["-R", f"127.0.0.1:{guest_port}:{host_spec}:{target_port}"])
+
     for entry in cfg.get("mcps", []):
         if not entry.get("enabled", True):
             continue
         sock = run_dir / f"mcp-{entry['name']}.sock"
         args.extend(["-R", f"127.0.0.1:{int(entry['guest_port'])}:{sock}"])
+
+    for prof in enabled_agy_profiles(cfg):
+        sock = run_dir / f"agy-proxy-{prof['name']}.sock"
+        args.extend(["-R", f"127.0.0.1:{prof['guest_port']}:{sock}"])
     return args
 
 
@@ -430,8 +620,10 @@ def run_tunnel_supervisor(cfg: dict) -> int:
                 continue
             base_cmd, guest_user = ssh_base_cmd(cfg)
             guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
+            guest_clip = f"/home/{guest_user}/.cache/anclav-work/clipboard-image.sock"
+            prep_cmd = f"mkdir -p -m 700 ~/.ssh ~/.cache/anclav-work && rm -f {shlex.quote(guest_agent)} {shlex.quote(guest_clip)}"
             prep = subprocess.run(
-                [*base_cmd, f"mkdir -p -m 700 ~/.ssh && rm -f {shlex.quote(guest_agent)}"],
+                [*base_cmd, prep_cmd],
                 env=anclav_env(cfg),
                 capture_output=True,
                 text=True,
@@ -469,6 +661,7 @@ def ensure_tunnels(cfg: dict) -> None:
     base_cmd, guest_user = ssh_base_cmd(cfg)
     guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
     enabled_ports = [int(e["guest_port"]) for e in cfg.get("mcps", []) if e.get("enabled", True)]
+    agy_ports = [p["guest_port"] for p in enabled_agy_profiles(cfg)]
     want_digest = hashlib.sha256(
         json.dumps(tunnel_forward_args(cfg, guest_user)).encode("utf-8")
     ).hexdigest()
@@ -481,8 +674,38 @@ def ensure_tunnels(cfg: dict) -> None:
             + shlex.quote(guest_agent)
         )
         checks = [agent_probe]
+        if clipboard_image_enabled(cfg):
+            guest_clip = f"/home/{guest_user}/.cache/anclav-work/clipboard-image.sock"
+            clip_probe = (
+                "python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); "
+                "d=time.monotonic()+2; s.settimeout(2); s.connect(sys.argv[1]); s.sendall(b\"PING\\n\"); "
+                "b=bytearray()\n"
+                "while len(b)<9:\n"
+                " l=d-time.monotonic()\n"
+                " if l<=0: break\n"
+                " s.settimeout(l); c=s.recv(9-len(b))\n"
+                " if not c: break\n"
+                " b.extend(c)\n"
+                "s.close(); assert bytes(b)==b\"OK 4\\npong\"' "
+                + shlex.quote(guest_clip)
+            )
+            checks.append(clip_probe)
         for p in enabled_ports:
             checks.append(f"curl -fsS --max-time 3 http://127.0.0.1:{p}/bridge-ping >/dev/null")
+        for p in agy_ports:
+            socks_probe = (
+                "python3 -c 'import socket,sys,time; s=socket.create_connection((\"127.0.0.1\",int(sys.argv[1])),2); "
+                "d=time.monotonic()+2; s.sendall(b\"\\x05\\x01\\x00\"); b=bytearray()\n"
+                "while len(b)<2:\n"
+                " l=d-time.monotonic()\n"
+                " if l<=0: break\n"
+                " s.settimeout(l); c=s.recv(2-len(b))\n"
+                " if not c: break\n"
+                " b.extend(c)\n"
+                "s.close(); assert bytes(b)==b\"\\x05\\x00\"' "
+                + str(p)
+            )
+            checks.append(socks_probe)
         try:
             r = subprocess.run(
                 [*base_cmd, " && ".join(checks)],
@@ -516,20 +739,69 @@ def ensure_tunnels(cfg: dict) -> None:
         raise
 
 
+def git_index_sync_digest(cfg: dict) -> str:
+    script = SRC_DIR / "git_index_sync.py"
+    payload = json.dumps(
+        {
+            "profile": cfg["profile"],
+            "run_dir": cfg["run_dir"],
+            "real_home": cfg["real_home"],
+            "script": _file_stat_token(script),
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def ensure_git_index_sync(cfg: dict) -> None:
+    run_dir = pathlib.Path(cfg["run_dir"])
+    pid_file = run_dir / "git-index-sync.pid"
+    cfg_file = run_dir / "git-index-sync.cfg"
+    want_digest = git_index_sync_digest(cfg)
+    cur_digest = cfg_file.read_text(encoding="utf-8").strip() if cfg_file.is_file() else ""
+    if cur_digest == want_digest and pid_alive(pid_file, "git_index_sync.py"):
+        return
+    stop_daemon(pid_file, "git_index_sync.py")
+    cfg_file.unlink(missing_ok=True)
+    cmd = [
+        sys.executable,
+        str(SRC_DIR / "git_index_sync.py"),
+        str(config_path()),
+        str(pathlib.Path(__file__).resolve()),
+    ]
+    clean_env = {k: v for k, v in anclav_env(cfg).items() if not k.startswith("GIT_")}
+    spawn_daemon(cmd, pid_file, run_dir / "git-index-sync.log", env=clean_env)
+    for _ in range(5):
+        time.sleep(0.1)
+        if not pid_alive(pid_file, "git_index_sync.py"):
+            raise RuntimeError("git_index_sync exited unexpectedly; see run/git-index-sync.log")
+    cfg_file.write_text(want_digest + "\n", encoding="utf-8")
+    os.chmod(cfg_file, 0o600)
+
+
 def cmd_up(cfg: dict) -> None:
     with work_lock(cfg):
         ensure_vm_started(cfg)
         ensure_ssh_agent_filter(cfg)
         ensure_mcp_bridge(cfg)
+        ensure_clipboard_image_bridge(cfg)
+        ensure_agy_proxy_bridge(cfg)
         ensure_tunnels(cfg)
+        ensure_git_index_sync(cfg)
 
 
 def cmd_down(cfg: dict, stop_vm: bool = False) -> None:
     with work_lock(cfg) as run_dir:
+        stop_daemon(run_dir / "git-index-sync.pid", "git_index_sync.py")
         stop_daemon(run_dir / "tunnel-supervisor.pid", "_tunnel-supervisor")
+        stop_daemon(run_dir / "agy-proxy-bridge.pid", "agy_proxy_bridge.py")
+        stop_daemon(run_dir / "clipboard-image-bridge.pid", "clipboard_image_bridge.py")
         stop_daemon(run_dir / "mcp-host-bridge.pid", "mcp_host_bridge.py")
         stop_daemon(run_dir / "ssh-agent-filter.pid", "ssh_agent_filter.py")
         remove_stale_owned_socket(run_dir / "git-agent.sock")
+        remove_stale_owned_socket(run_dir / "clipboard-image.sock")
+        for p in run_dir.glob("agy-proxy-*.sock"):
+            remove_stale_owned_socket(p)
         for entry in cfg.get("mcps", []):
             remove_stale_owned_socket(run_dir / f"mcp-{entry['name']}.sock")
         if stop_vm and vm_running(cfg):
@@ -537,10 +809,10 @@ def cmd_down(cfg: dict, stop_vm: bool = False) -> None:
     print("Bridges stopped." + (" VM stopped." if stop_vm else ""))
 
 
-def cmd_sync_config(cfg: dict) -> None:
-    ensure_vm_started(cfg)
+def cmd_sync_config(cfg: dict, *, refresh_agy_auth: bool = False) -> None:
+    cmd_up(cfg)
     base_cmd, guest_user = ssh_base_cmd(cfg)
-    sync_into_guest(cfg, base_cmd, guest_user, env=anclav_env(cfg))
+    sync_into_guest(cfg, base_cmd, guest_user, env=anclav_env(cfg), refresh_agy_auth=refresh_agy_auth)
 
 
 def cmd_provision(cfg: dict) -> None:
@@ -548,8 +820,6 @@ def cmd_provision(cfg: dict) -> None:
     base_cmd, _ = ssh_base_cmd(cfg)
     script = (SRC_DIR / "guest_provision.sh").read_text(encoding="utf-8")
     subprocess.run([*base_cmd, "bash -s"], input=script, text=True, check=True, env=anclav_env(cfg))
-    print("Installing pinned claude-code harness via anclav...")
-    run_anclav(cfg, "harness", "install", cfg["profile"], "claude-code")
     cmd_sync_config(cfg)
 
 
@@ -675,14 +945,1001 @@ def sanitize_project_name(raw: str, max_len: int = 56) -> str:
     return cleaned or "project"
 
 
-def resolve_guest_workdir(cfg: dict, project_or_path: str) -> str:
+# anclav intentionally marks .git/index as GitKind::Never (each side keeps its own index).
+# Only touch guest .git/index via read-tree / update-index (never git reset, which mutates
+# synced ref files like ORIG_HEAD or MERGE_HEAD).
+_GUEST_GIT_INDEX_SCRIPT = r"""
+import hashlib, json, os, pathlib, re, subprocess, sys
+
+req = json.loads(sys.stdin.read())
+mode = req["mode"]
+alias = req["alias"]
+subrepo = req.get("subrepo")
+expected_head = req["expected_head"]
+
+if subrepo is not None:
+    if not isinstance(subrepo, str) or not subrepo or "/" in subrepo or subrepo in (".", "..", ".git"):
+        print(json.dumps({"status": "skip", "reason": "bad_subrepo"}))
+        sys.exit(0)
+    root = pathlib.Path.home() / "work" / alias / subrepo
+    state_name = f"{alias}-{hashlib.sha256(subrepo.encode('utf-8')).hexdigest()[:12]}"
+else:
+    root = pathlib.Path.home() / "work" / alias
+    state_name = alias
+git_dir = root / ".git"
+state_dir = pathlib.Path.home() / ".cache" / "anclav-work" / "git-state"
+state_path = state_dir / f"{state_name}.json"
+SHA_RE = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
+
+
+def git(*args, input_bytes=None, check=False):
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        input=input_bytes,
+        capture_output=True,
+        check=check,
+    )
+
+
+def index_stat(path):
+    st = path.stat()
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def save_state(head, st, skip_list, ref_ctime=None):
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(state_dir, 0o700)
+    if ref_ctime is None:
+        ref_ctime = active_ref_ctime_ns()
+    tmp = state_dir / f"{state_name}.json.tmp.{os.getpid()}"
+    data = {"head": head, "index_stat": st, "skip_worktree": sorted(set(skip_list)), "ref_ctime_ns": ref_ctime}
+    payload = json.dumps(data) + "\n"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(payload)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    os.replace(tmp, state_path)
+
+
+def list_index_paths():
+    r = git("ls-files", "-z")
+    if r.returncode != 0:
+        return set()
+    out = set()
+    for entry in r.stdout.split(b"\0"):
+        if entry:
+            try:
+                out.add(entry.decode("utf-8"))
+            except UnicodeDecodeError:
+                continue
+    return out
+
+
+def list_skip_worktree():
+    r = git("ls-files", "-v", "-z")
+    if r.returncode != 0:
+        return []
+    out = []
+    for entry in r.stdout.split(b"\0"):
+        if len(entry) > 2 and entry[0:1] in (b"S", b"s") and entry[1:2] == b" ":
+            try:
+                out.append(entry[2:].decode("utf-8"))
+            except UnicodeDecodeError:
+                continue
+    return out
+
+
+def list_missing_blobs(exclude=()):
+    r = git("ls-tree", "-r", "-z", "HEAD")
+    if r.returncode != 0:
+        return []
+    excluded = set(exclude)
+    out = []
+    root_str = str(root)
+    for rec in r.stdout.split(b"\0"):
+        if not rec or b"\t" not in rec:
+            continue
+        meta, raw_path = rec.split(b"\t", 1)
+        parts = meta.split()
+        if len(parts) < 2 or parts[1] != b"blob":
+            continue
+        try:
+            rel = raw_path.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if rel in excluded:
+            continue
+        if not os.path.lexists(os.path.join(root_str, rel)):
+            out.append(rel)
+    return out
+
+
+def active_ref_ctime_ns():
+    head_file = git_dir / "HEAD"
+    cands = [head_file]
+    try:
+        head_txt = head_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        head_txt = ""
+    if head_txt.startswith("ref:"):
+        ref_rel = head_txt[4:].strip()
+        if ref_rel.startswith("refs/") and ".." not in pathlib.PurePosixPath(ref_rel).parts:
+            loose_ref = git_dir / ref_rel
+            if loose_ref.exists():
+                cands.append(loose_ref)
+            else:
+                cands.append(git_dir / "packed-refs")
+    best = 0
+    for p in cands:
+        try:
+            st = p.lstat()
+        except OSError:
+            continue
+        if not p.is_symlink() and st.st_ctime_ns > best:
+            best = st.st_ctime_ns
+    return best
+
+
+def candidate_prior_commits(saved_head, guest_head):
+    seen = set()
+    out = []
+
+    def add(sha):
+        if isinstance(sha, str) and SHA_RE.match(sha) and sha != guest_head and sha not in seen:
+            seen.add(sha)
+            out.append(sha)
+
+    add(saved_head)
+    orig = git("rev-parse", "--verify", "-q", "ORIG_HEAD^{commit}")
+    if orig.returncode == 0:
+        add(orig.stdout.decode("utf-8", "replace").strip())
+    reflog = git("log", "-g", "-n", "10", "--format=%H")
+    if reflog.returncode == 0:
+        for line in reflog.stdout.decode("utf-8", "replace").splitlines():
+            add(line.strip())
+    return out
+
+
+def worktree_moved_from_prior(prior_sha):
+    # Distinguishes host HEAD+worktree advances from guest `git reset --soft` (where worktree stays at prior).
+    r = git("diff-tree", "-r", "--no-renames", "--name-status", "-z", prior_sha, "HEAD")
+    if r.returncode != 0:
+        return False
+    cur_skip = set(list_skip_worktree())
+    tokens = r.stdout.split(b"\0")
+    root_str = str(root)
+    changes = []
+    i = 0
+    while i + 1 < len(tokens):
+        status = tokens[i].decode("utf-8", "replace")
+        raw_path = tokens[i + 1]
+        i += 2
+        if not status or not raw_path:
+            continue
+        try:
+            rel = raw_path.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        changes.append((status, rel))
+    if not changes:
+        return False
+    any_present = False
+    modified_present = []
+    for status, rel in changes:
+        exists = os.path.lexists(os.path.join(root_str, rel))
+        if exists:
+            any_present = True
+        if status == "A" and exists:
+            return True
+        if status == "D" and not exists and rel not in cur_skip:
+            return True
+        if status in ("M", "T") and exists and rel not in cur_skip:
+            modified_present.append(rel)
+    if modified_present:
+        for rel in modified_present[:64]:
+            if git("--literal-pathspecs", "diff", "--quiet", "HEAD", "--", rel).returncode == 0:
+                return True
+        return False
+    if not any_present:
+        reflog_msg = git("log", "-g", "-n", "1", "--format=%gs")
+        msg = reflog_msg.stdout.decode("utf-8", "replace").strip() if reflog_msg.returncode == 0 else ""
+        return not msg.startswith("reset:")
+    return False
+
+
+def read_tree_head():
+    rt = git("read-tree", "HEAD")
+    if rt.returncode == 0:
+        return True
+    err = rt.stderr.decode("utf-8", "replace").lower()
+    if any(tok in err for tok in ("missing", "bad object", "not a valid", "could not read", "failed to read")):
+        print(json.dumps({"status": "head_mismatch", "reason": "read_tree_pending"}))
+        sys.exit(0)
+    sys.stderr.write(rt.stderr.decode("utf-8", "replace"))
+    sys.exit(rt.returncode)
+
+
+if not git_dir.is_dir() or git_dir.is_symlink():
+    print(json.dumps({"status": "skip", "reason": "no_git_dir"}))
+    sys.exit(0)
+
+if (git_dir / "index.lock").exists():
+    print(json.dumps({"status": "skip", "reason": "index_locked"}))
+    sys.exit(0)
+
+index_path = git_dir / "index"
+in_progress = any(
+    (git_dir / name).exists()
+    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply")
+)
+if in_progress:
+    print(json.dumps({"status": "skip", "reason": "in_progress", "index_missing": not index_path.exists()}))
+    sys.exit(0)
+
+head_r = git("rev-parse", "--verify", "-q", "HEAD^{commit}")
+if head_r.returncode != 0:
+    print(json.dumps({"status": "head_mismatch", "reason": "commit_pending"}))
+    sys.exit(0)
+guest_head = head_r.stdout.decode("utf-8", "replace").strip()
+if guest_head != expected_head:
+    print(json.dumps({"status": "head_mismatch", "guest_head": guest_head}))
+    sys.exit(0)
+if git("cat-file", "-e", "HEAD^{tree}").returncode != 0:
+    print(json.dumps({"status": "head_mismatch", "reason": "tree_pending"}))
+    sys.exit(0)
+
+if mode == "apply":
+    expected_stat = req.get("expected_stat")
+    if not index_path.is_file() or index_stat(index_path) != expected_stat:
+        print(json.dumps({"status": "stale"}))
+        sys.exit(0)
+    root_str = str(root)
+    idx_paths = list_index_paths()
+    to_skip = [
+        p for p in req.get("skip", [])
+        if isinstance(p, str) and p in idx_paths and not os.path.lexists(os.path.join(root_str, p))
+    ]
+    cur_skip = set(list_skip_worktree())
+    to_unskip = [p for p in req.get("unskip", []) if isinstance(p, str) and p in cur_skip]
+    if to_skip:
+        git("update-index", "--skip-worktree", "-z", "--stdin", input_bytes=b"\0".join(p.encode("utf-8") for p in to_skip) + b"\0", check=True)
+    if to_unskip:
+        git("update-index", "--no-skip-worktree", "-z", "--stdin", input_bytes=b"\0".join(p.encode("utf-8") for p in to_unskip) + b"\0", check=True)
+        git("update-index", "-q", "--refresh")
+    final_skip = list_skip_worktree()
+    final_stat = index_stat(index_path)
+    save_state(guest_head, final_stat, final_skip)
+    print(json.dumps({"status": "applied", "skip_worktree": final_skip}))
+    sys.exit(0)
+
+if req.get("init_only"):
+    if index_path.exists():
+        print(json.dumps({"status": "ok", "action": "clean"}))
+    else:
+        read_tree_head()
+        git("update-index", "-q", "--refresh")
+        print(json.dumps({"status": "ok", "action": "init"}))
+    sys.exit(0)
+
+saved = None
+if state_path.is_file():
+    try:
+        raw_saved = json.loads(state_path.read_text(encoding="utf-8"))
+        if isinstance(raw_saved, dict):
+            saved = raw_saved
+    except (OSError, ValueError, RecursionError):
+        saved = None
+
+if not index_path.exists():
+    read_tree_head()
+    git("update-index", "-q", "--refresh")
+    st = index_stat(index_path)
+    missing = list_missing_blobs()
+    if not missing:
+        save_state(guest_head, st, [])
+        print(json.dumps({"status": "ok", "action": "init"}))
+    else:
+        print(json.dumps({
+            "status": "reconcile",
+            "action": "init",
+            "missing_blobs": missing,
+            "current_skip": [],
+            "reappeared": [],
+            "expected_stat": st,
+        }))
+    sys.exit(0)
+
+cur_stat = index_stat(index_path)
+root_str = str(root)
+
+if git("diff-index", "--cached", "--quiet", "HEAD").returncode == 0:
+    cur_skip = list_skip_worktree()
+    reappeared = [p for p in cur_skip if os.path.lexists(os.path.join(root_str, p))]
+    missing = list_missing_blobs(exclude=cur_skip)
+    if missing or reappeared:
+        print(json.dumps({
+            "status": "reconcile",
+            "action": "clean",
+            "missing_blobs": missing,
+            "current_skip": cur_skip,
+            "reappeared": reappeared,
+            "expected_stat": cur_stat,
+        }))
+    else:
+        saved_skip = saved.get("skip_worktree") if isinstance(saved, dict) else None
+        cur_ref_ctime = active_ref_ctime_ns()
+        if (
+            not isinstance(saved, dict)
+            or saved.get("head") != guest_head
+            or saved.get("index_stat") != cur_stat
+            or saved.get("ref_ctime_ns") != cur_ref_ctime
+            or not isinstance(saved_skip, list)
+            or sorted(saved_skip) != sorted(cur_skip)
+        ):
+            save_state(guest_head, cur_stat, cur_skip, cur_ref_ctime)
+        if cur_skip:
+            print(json.dumps({
+                "status": "check_skip",
+                "action": "clean",
+                "current_skip": cur_skip,
+                "reappeared": [],
+                "expected_stat": cur_stat,
+            }))
+        else:
+            print(json.dumps({"status": "ok", "action": "clean"}))
+    sys.exit(0)
+
+saved_head = saved.get("head") if isinstance(saved, dict) else None
+saved_ref_ctime = saved.get("ref_ctime_ns") if isinstance(saved, dict) else None
+cur_ref_ctime = active_ref_ctime_ns()
+ref_moved_since_save = isinstance(saved_ref_ctime, int) and cur_ref_ctime > saved_ref_ctime
+matched_prior = None
+if (
+    isinstance(saved, dict)
+    and isinstance(saved_head, str)
+    and SHA_RE.match(saved_head)
+    and saved_head != guest_head
+    and git("diff-index", "--cached", "--quiet", saved_head).returncode == 0
+    and worktree_moved_from_prior(saved_head)
+):
+    matched_prior = saved_head
+elif saved is None or saved_head != guest_head or ref_moved_since_save:
+    idx_ctime = index_path.lstat().st_ctime_ns
+    if saved is not None or cur_ref_ctime > idx_ctime:
+        for cand in candidate_prior_commits(saved_head, guest_head):
+            if git("diff-index", "--cached", "--quiet", cand).returncode == 0:
+                if worktree_moved_from_prior(cand):
+                    matched_prior = cand
+                break
+
+if matched_prior is not None:
+    read_tree_head()
+    git("update-index", "-q", "--refresh")
+    st = index_stat(index_path)
+    missing = list_missing_blobs()
+    if not missing:
+        save_state(guest_head, st, [], active_ref_ctime_ns())
+        print(json.dumps({"status": "ok", "action": "head_updated"}))
+    else:
+        print(json.dumps({
+            "status": "reconcile",
+            "action": "head_updated",
+            "missing_blobs": missing,
+            "current_skip": [],
+            "reappeared": [],
+            "expected_stat": st,
+        }))
+    sys.exit(0)
+
+print(json.dumps({"status": "ok", "action": "preserved"}))
+"""
+
+_MAX_GUEST_HELPER_BYTES = 2 * 1024 * 1024
+_MAX_GUEST_PATH_ITEMS = 4096
+
+
+def _sanitize_terminal_text(text: str, max_len: int = 200) -> str:
+    cleaned = "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Cf") else ch
+        for ch in text
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 3] + "..."
+    return cleaned
+
+
+def _as_str_list(obj: dict, key: str, max_items: int = _MAX_GUEST_PATH_ITEMS) -> list[str] | None:
+    val = obj.get(key, [])
+    if not isinstance(val, list) or len(val) > max_items:
+        return None
+    if not all(isinstance(item, str) for item in val):
+        return None
+    return val
+
+
+def _as_stat_list(obj: dict, key: str) -> list[int] | None:
+    val = obj.get(key)
+    if not isinstance(val, list) or len(val) != 4:
+        return None
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in val):
+        return None
+    return val
+
+
+def _project_sync_entry(cfg: dict, alias: str) -> dict | None:
+    status_file = anclav_home(cfg) / "run" / fnv1a_short(cfg["profile"]) / "status.json"
+    try:
+        data = json.loads(status_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for entry in data.get("projects", []):
+        if isinstance(entry, dict) and entry.get("name") == alias:
+            return entry
+    return None
+
+
+def _sync_entry_settled(entry: dict | None) -> tuple[bool, str | None]:
+    if not isinstance(entry, dict) or entry.get("state") == "starting":
+        return False, None
+    report = entry.get("report")
+    if not isinstance(report, dict):
+        return False, None
+    err = report.get("error")
+    if err:
+        return False, str(err)
+    return report.get("pending", 1) == 0, None
+
+
+def wait_project_synced(cfg: dict, alias: str, *, timeout: float, announce: bool = False) -> dict | None:
+    deadline = time.monotonic() + timeout
+    announced = False
+    start = time.monotonic()
+    while time.monotonic() < deadline:
+        entry = _project_sync_entry(cfg, alias)
+        settled, err = _sync_entry_settled(entry)
+        if settled or err is not None:
+            return entry
+        if announce and not announced and time.monotonic() - start >= 2.0:
+            print(f"Waiting for BLAKE3 sync of {alias}...", flush=True)
+            announced = True
+        time.sleep(0.25)
+    return _project_sync_entry(cfg, alias)
+
+
+def _is_safe_rel_path(rel: str) -> bool:
+    if not rel or rel.startswith("/") or "\x00" in rel:
+        return False
+    parts = pathlib.PurePosixPath(rel).parts
+    if not parts or ".." in parts or "." in parts:
+        return False
+    return all(part.lower() != ".git" for part in parts)
+
+
+def _host_rel_lexists(host_root_resolved: pathlib.Path, rel: str) -> bool:
+    if not _is_safe_rel_path(rel):
+        return False
+    target = host_root_resolved / rel
+    try:
+        parent = target.parent.resolve(strict=True)
+    except OSError:
+        return False
+    if not parent.is_relative_to(host_root_resolved):
+        return False
+    return os.path.lexists(target)
+
+
+def _run_bounded_ssh(cmd: list[str], stdin_data: bytes, env: dict[str, str], timeout: float) -> tuple[int, bytes, bytes, bool]:
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    sel = selectors.DefaultSelector()
+    out_buf = bytearray()
+    err_buf = bytearray()
+    overflow = False
+    deadline = time.monotonic() + timeout
+    try:
+        os.set_blocking(proc.stdin.fileno(), False)
+        os.set_blocking(proc.stdout.fileno(), False)
+        os.set_blocking(proc.stderr.fileno(), False)
+        in_view = memoryview(stdin_data)
+        in_off = 0
+        if in_off < len(in_view):
+            sel.register(proc.stdin, selectors.EVENT_WRITE, "in")
+        else:
+            proc.stdin.close()
+        sel.register(proc.stdout, selectors.EVENT_READ, "out")
+        sel.register(proc.stderr, selectors.EVENT_READ, "err")
+
+        while sel.get_map():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            events = sel.select(timeout=min(left, 0.25))
+            for key, _ in events:
+                tag = key.data
+                if tag == "in":
+                    try:
+                        written = os.write(key.fd, in_view[in_off : in_off + 65536])
+                        in_off += written
+                    except BlockingIOError:
+                        continue
+                    except (BrokenPipeError, OSError):
+                        in_off = len(in_view)
+                    if in_off >= len(in_view):
+                        sel.unregister(proc.stdin)
+                        proc.stdin.close()
+                else:
+                    try:
+                        chunk = os.read(key.fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        sel.unregister(key.fileobj)
+                        key.fileobj.close()
+                        continue
+                    buf = out_buf if tag == "out" else err_buf
+                    if len(buf) + len(chunk) > _MAX_GUEST_HELPER_BYTES:
+                        overflow = True
+                        proc.kill()
+                        break
+                    buf.extend(chunk)
+            if overflow:
+                break
+        if overflow:
+            proc.wait(timeout=3)
+            return -1, bytes(out_buf), bytes(err_buf), True
+        left = max(0.1, deadline - time.monotonic())
+        rc = proc.wait(timeout=left)
+        return rc, bytes(out_buf), bytes(err_buf), False
+    except BaseException:
+        proc.kill()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        for key in list(sel.get_map().values()):
+            sel.unregister(key.fileobj)
+            try:
+                key.fileobj.close()
+            except OSError:
+                pass
+        sel.close()
+
+
+def _run_guest_git_helper(cfg: dict, base_cmd: list[str], payload: dict) -> dict | None:
+    remote = f"python3 -c {shlex.quote(_GUEST_GIT_INDEX_SCRIPT)}"
+    try:
+        rc, out_b, err_b, overflow = _run_bounded_ssh(
+            [*base_cmd, remote],
+            json.dumps(payload).encode("utf-8"),
+            anclav_env(cfg),
+            timeout=30.0,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"Warning: guest git index check timed out/failed: {_sanitize_terminal_text(str(exc))}", file=sys.stderr)
+        return None
+    if overflow:
+        print("Warning: guest git index helper exceeded output limit", file=sys.stderr)
+        return None
+    if rc != 0:
+        raw_err = (err_b or out_b).decode("utf-8", "replace").strip().splitlines()
+        msg = _sanitize_terminal_text(raw_err[-1]) if raw_err else f"exit {rc}"
+        print(f"Warning: guest git index helper failed: {msg}", file=sys.stderr)
+        return None
+    try:
+        data = json.loads(out_b.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _host_git_env(cfg: dict, repo_root: pathlib.Path) -> dict[str, str]:
+    env = {k: v for k, v in anclav_env(cfg).items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CEILING_DIRECTORIES"] = str(repo_root.parent)
+    return env
+
+
+def _run_host_git_plumbing(
+    cfg: dict,
+    repo_root: pathlib.Path,
+    *args: str,
+    timeout: float = 10.0,
+    text: bool = False,
+) -> subprocess.CompletedProcess:
+    git_dir = repo_root / ".git"
+    return subprocess.run(
+        [
+            "git",
+            f"--git-dir={git_dir}",
+            f"--work-tree={repo_root}",
+            "-c", "core.fsmonitor=false",
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "hook.post-index-change.enabled=false",
+            "-c", "core.sshCommand=/usr/bin/false",
+            "-c", "core.attributesFile=/dev/null",
+            "-c", "protocol.ext.allow=never",
+            "-c", "protocol.file.allow=never",
+            "-c", "diff.external=",
+            "-c", "log.showSignature=false",
+            "-c", "gpg.program=/usr/bin/false",
+            *args,
+        ],
+        env=_host_git_env(cfg, repo_root),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=text,
+        timeout=timeout,
+    )
+
+
+def _host_head_blob_paths(cfg: dict, host_root: pathlib.Path, host_head: str) -> set[str] | None:
+    try:
+        r = _run_host_git_plumbing(cfg, host_root, "ls-tree", "-r", "-z", host_head, timeout=10.0, text=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    out: set[str] = set()
+    for rec in r.stdout.split(b"\0"):
+        if not rec or b"\t" not in rec:
+            continue
+        meta, raw = rec.split(b"\t", 1)
+        parts = meta.split()
+        if len(parts) >= 2 and parts[1] == b"blob":
+            try:
+                out.add(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                continue
+    return out
+
+
+def _read_host_head(cfg: dict, host_root: pathlib.Path) -> str | None:
+    try:
+        head_proc = _run_host_git_plumbing(cfg, host_root, "rev-parse", "--verify", "-q", "HEAD", timeout=5.0, text=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if head_proc.returncode != 0:
+        return None
+    head = head_proc.stdout.strip()
+    return head if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) else None
+
+
+def _discover_host_subrepos(host_root: pathlib.Path) -> list[str]:
+    if not host_root.is_dir():
+        return []
+    top_git = host_root / ".git"
+    if top_git.is_dir() and not top_git.is_symlink():
+        return []
+    out: list[str] = []
+    try:
+        for child in sorted(host_root.iterdir(), key=lambda p: p.name):
+            if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+                continue
+            cg = child / ".git"
+            if cg.is_dir() and not cg.is_symlink():
+                out.append(child.name)
+    except OSError:
+        return []
+    return out
+
+
+def _ensure_guest_git_indexes_for_project(
+    cfg: dict,
+    alias: str,
+    host_root: pathlib.Path,
+    *,
+    just_attached: bool = False,
+    synced_entry: dict | None = None,
+    rel_subpath: pathlib.Path | None = None,
+) -> None:
+    top_git = host_root / ".git"
+    if top_git.is_dir() and not top_git.is_symlink():
+        ensure_guest_git_index(cfg, alias, host_root, just_attached=just_attached, synced_entry=synced_entry)
+        return
+    if rel_subpath is not None and rel_subpath.parts:
+        first = rel_subpath.parts[0]
+        cand = host_root / first
+        if not first.startswith(".") and not cand.is_symlink() and (cand / ".git").is_dir() and not (cand / ".git").is_symlink():
+            ensure_guest_git_index(cfg, alias, host_root, just_attached=just_attached, synced_entry=synced_entry, subrepo=first)
+        return
+    for sub in _discover_host_subrepos(host_root):
+        ensure_guest_git_index(cfg, alias, host_root, just_attached=just_attached, synced_entry=synced_entry, subrepo=sub)
+
+
+def ensure_guest_git_index(
+    cfg: dict,
+    alias: str,
+    host_root: pathlib.Path,
+    *,
+    just_attached: bool = False,
+    synced_entry: dict | None = None,
+    subrepo: str | None = None,
+) -> bool:
+    if subrepo is not None:
+        if not subrepo or "/" in subrepo or subrepo in (".", "..", ".git"):
+            return False
+        repo_root = host_root / subrepo
+        label = f"{alias}/{subrepo}"
+    else:
+        repo_root = host_root
+        label = alias
+    git_dir = repo_root / ".git"
+    if not git_dir.is_dir() or git_dir.is_symlink():
+        return True
+    if _read_host_head(cfg, repo_root) is None:
+        return True
+
+    entry = (
+        synced_entry
+        if synced_entry is not None
+        else wait_project_synced(cfg, alias, timeout=120.0 if just_attached else 15.0, announce=just_attached)
+    )
+    settled, err = _sync_entry_settled(entry)
+    if err is not None:
+        print(f"Warning: anclav sync for {alias} reported an error: {_sanitize_terminal_text(err)}", file=sys.stderr)
+    elif not settled:
+        print(f"Warning: anclav sync for {alias} still pending; skipping skip-worktree reconciliation for now", file=sys.stderr)
+
+    host_head = _read_host_head(cfg, repo_root)
+    if host_head is None:
+        return False
+
+    base_cmd, _ = ssh_base_cmd(cfg)
+    req_extra = {"subrepo": subrepo} if subrepo is not None else {}
+    if err is not None or not settled:
+        # Even when an unrelated submodule/file sync is stuck, still initialize a missing .git/index
+        # if HEAD and its tree objects already arrived (skipping skip-worktree until sync settles).
+        init_res = _run_guest_git_helper(
+            cfg,
+            base_cmd,
+            {"mode": "probe", "alias": alias, "expected_head": host_head, "init_only": True, **req_extra},
+        )
+        if init_res and init_res.get("action") == "init":
+            print(f"Initialized guest git index for {label} (HEAD {host_head[:8]})", flush=True)
+        return False
+    result = None
+    attempts = 20 if just_attached else 10
+    for attempt in range(attempts):
+        result = _run_guest_git_helper(
+            cfg,
+            base_cmd,
+            {"mode": "probe", "alias": alias, "expected_head": host_head, **req_extra},
+        )
+        if not result or result.get("status") != "head_mismatch":
+            break
+        if attempt + 1 < attempts:
+            time.sleep(0.5)
+            retry_entry = wait_project_synced(cfg, alias, timeout=5.0, announce=False)
+            retry_settled, retry_err = _sync_entry_settled(retry_entry)
+            if retry_err is not None:
+                print(
+                    f"Warning: anclav sync for {alias} reported an error: {_sanitize_terminal_text(retry_err)}",
+                    file=sys.stderr,
+                )
+                return False
+            if not retry_settled:
+                print(
+                    f"Warning: anclav sync for {alias} still pending; skipping git index sync for now",
+                    file=sys.stderr,
+                )
+                return False
+            fresh_head = _read_host_head(cfg, repo_root)
+            if fresh_head is None:
+                return False
+            host_head = fresh_head
+
+    if not result:
+        return False
+    status = result.get("status")
+    action = result.get("action")
+    if status == "skip":
+        if result.get("reason") == "in_progress" and result.get("index_missing"):
+            print(
+                f"Warning: {label} has an in-progress git merge/rebase/cherry-pick; skipping guest git index init",
+                file=sys.stderr,
+            )
+        return False
+    if status == "head_mismatch":
+        print(f"Warning: guest HEAD for {label} still catching up with host; skipping git index sync", file=sys.stderr)
+        return False
+
+    if action == "init":
+        print(f"Initialized guest git index for {label} (HEAD {host_head[:8]})", flush=True)
+    elif action == "head_updated":
+        print(f"Synced guest git index for {label} to HEAD {host_head[:8]}", flush=True)
+
+    if status not in ("reconcile", "check_skip"):
+        return True
+
+    missing_blobs = _as_str_list(result, "missing_blobs")
+    current_skip = _as_str_list(result, "current_skip")
+    reappeared_list = _as_str_list(result, "reappeared")
+    expected_stat = _as_stat_list(result, "expected_stat")
+    if missing_blobs is None or current_skip is None or reappeared_list is None or expected_stat is None:
+        print("Warning: guest git index helper returned malformed payload", file=sys.stderr)
+        return False
+
+    host_root_resolved = repo_root.resolve()
+    reappeared = set(reappeared_list)
+    if missing_blobs or current_skip:
+        host_blobs = _host_head_blob_paths(cfg, repo_root, host_head)
+        if host_blobs is None:
+            print(f"Warning: failed to read host tracked files for {label}; skipping skip-worktree update", file=sys.stderr)
+            return False
+    else:
+        host_blobs = set()
+
+    # Only probe paths tracked in host HEAD so an untrusted guest cannot test existence of untracked host secrets.
+    to_skip = [p for p in missing_blobs if p in host_blobs and _host_rel_lexists(host_root_resolved, p)]
+    to_unskip = [
+        p for p in current_skip
+        if p in reappeared or p not in host_blobs or not _host_rel_lexists(host_root_resolved, p)
+    ]
+
+    # For check_skip with nothing to change, avoid a second SSH round-trip.
+    if status == "check_skip" and not to_skip and not to_unskip:
+        return True
+
+    # Re-verify sync is still settled right before marking any missing files skip-worktree.
+    if to_skip:
+        live_settled, live_err = _sync_entry_settled(_project_sync_entry(cfg, alias))
+        if live_err is not None or not live_settled:
+            print(
+                f"Warning: anclav sync for {alias} became active; deferring skip-worktree update",
+                file=sys.stderr,
+            )
+            return False
+
+    applied = _run_guest_git_helper(
+        cfg,
+        base_cmd,
+        {
+            "mode": "apply",
+            "alias": alias,
+            "expected_head": host_head,
+            "expected_stat": expected_stat,
+            "skip": to_skip,
+            "unskip": to_unskip,
+            **req_extra,
+        },
+    )
+    if not applied or applied.get("status") != "applied":
+        st = _sanitize_terminal_text(str(applied.get("status"))) if isinstance(applied, dict) else "failed"
+        print(f"Warning: guest git skip-worktree update did not apply ({st})", file=sys.stderr)
+        return False
+    if to_skip:
+        safe_sample = [_sanitize_terminal_text(p, max_len=120) for p in to_skip[:3]]
+        sample = ", ".join(safe_sample) + (f" (+{len(to_skip) - 3} more)" if len(to_skip) > 3 else "")
+        print(
+            f"Note: {len(to_skip)} host file(s) withheld/ignored by anclav marked skip-worktree in VM: {sample}",
+            flush=True,
+        )
+    return True
+
+
+def _attach_project(cfg: dict, real: pathlib.Path, alias: str) -> None:
+    args = ["project", "add", cfg["profile"], str(real), f"--as={alias}"]
+    for pat in cfg.get("project_ignores", []):
+        args.extend(["--ignore", pat])
+    run_anclav(cfg, *args)
+
+
+def _wait_attached_and_init_git(cfg: dict, alias: str, host_root: pathlib.Path) -> None:
+    entry = wait_project_synced(cfg, alias, timeout=120.0, announce=True)
+    base_cmd, _ = ssh_base_cmd(cfg)
+    for _ in range(80):
+        r = subprocess.run(
+            [*base_cmd, f"test -d $HOME/work/{shlex.quote(alias)}"],
+            env=anclav_env(cfg),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if r.returncode == 0:
+            _ensure_guest_git_indexes_for_project(cfg, alias, host_root, just_attached=True, synced_entry=entry)
+            return
+        time.sleep(0.25)
+    raise RuntimeError(
+        f"Attached {host_root} as {alias}, but ~/work/{alias} did not appear in the guest within 20s"
+    )
+
+
+def _path_dev_ino(path: pathlib.Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _is_same_or_under(target: pathlib.Path, base: pathlib.Path) -> bool:
+    if sys.platform == "darwin":
+        t_low = pathlib.PurePosixPath(str(target).lower())
+        b_low = pathlib.PurePosixPath(str(base).lower())
+        return t_low == b_low or t_low.is_relative_to(b_low)
+    return target == base or target.is_relative_to(base)
+
+
+def _is_unsafe_auto_attach_dir(cfg: dict, target: pathlib.Path) -> bool:
+    real_home = pathlib.Path(cfg["real_home"]).resolve()
+    resolved = target.resolve()
+    # Reject root, home, and any ancestor of home (e.g. /Users), including case-insensitive APFS variants.
+    target_di = _path_dev_ino(resolved)
+    home_chain_dis = {
+        di for p in (real_home, *real_home.parents) if (di := _path_dev_ino(p)) is not None
+    }
+    if (target_di is not None and target_di in home_chain_dis) or _is_same_or_under(real_home, resolved):
+        return True
+
+    target_chain_dis = {
+        di for p in (resolved, *resolved.parents) if (di := _path_dev_ino(p)) is not None
+    }
+    for sys_root in ("/etc", "/private/etc", "/System", "/Library", "/usr", "/bin", "/sbin"):
+        sr = pathlib.Path(sys_root)
+        sr_di = _path_dev_ino(sr)
+        if (sr_di is not None and sr_di in target_chain_dis) or _is_same_or_under(resolved, sr):
+            return True
+    sensitive_rels = (
+        ".local",
+        ".local/share",
+        ".config",
+        "Library",
+        ".ssh",
+        ".claude",
+        ".gnupg",
+        ".aws",
+        ".kube",
+        ".docker",
+        ".codex",
+        ".gemini",
+        ".agents",
+    )
+    for rel in sensitive_rels:
+        base = real_home / rel
+        candidates = [base]
+        if base.exists():
+            try:
+                candidates.append(base.resolve())
+            except OSError:
+                pass
+        for cand in candidates:
+            cand_di = _path_dev_ino(cand)
+            if (cand_di is not None and cand_di in target_chain_dis) or _is_same_or_under(resolved, cand):
+                return True
+    return False
+
+
+def _resolve_project_mapping(
+    cfg: dict,
+    project_or_path: str,
+    *,
+    allow_attach: bool = True,
+) -> tuple[pathlib.Path, str]:
     with work_lock(cfg):
         meta = profile_meta(cfg)
         projects = meta.get("projects", [])
         by_alias = {p["name"]: pathlib.Path(p["host_path"]).resolve() for p in projects if "name" in p and "host_path" in p}
 
         if project_or_path in by_alias and "/" not in project_or_path and project_or_path not in (".", ".."):
-            return f"$HOME/work/{shlex.quote(project_or_path)}"
+            host_root = by_alias[project_or_path]
+            _ensure_guest_git_indexes_for_project(cfg, project_or_path, host_root, just_attached=False)
+            return host_root, f"work/{project_or_path}"
 
         candidate = expand_host_path(cfg, project_or_path)
         if candidate.exists():
@@ -691,12 +1948,21 @@ def resolve_guest_workdir(cfg: dict, project_or_path: str) -> str:
                 raise RuntimeError(f"Not a directory: {real}")
             for alias, attached_root in by_alias.items():
                 if real == attached_root:
-                    return f"$HOME/work/{shlex.quote(alias)}"
+                    _ensure_guest_git_indexes_for_project(cfg, alias, attached_root, just_attached=False)
+                    return real, f"work/{alias}"
                 try:
                     rel = real.relative_to(attached_root)
-                    return f"$HOME/work/{shlex.quote(alias)}/{shlex.quote(str(rel))}"
+                    _ensure_guest_git_indexes_for_project(cfg, alias, attached_root, just_attached=False, rel_subpath=rel)
+                    return real, f"work/{alias}/{rel.as_posix()}"
                 except ValueError:
                     continue
+            if not allow_attach:
+                raise RuntimeError(
+                    f"Directory {real} is not attached to profile {cfg['profile']!r}. "
+                    f"Attach it first with `anclav-work attach {real}` or pass an attached project."
+                )
+            if _is_unsafe_auto_attach_dir(cfg, real):
+                raise RuntimeError(f"Refusing to auto-attach sensitive host directory: {real}")
             alias = sanitize_project_name(real.name)
             if alias in by_alias:
                 parent_part = sanitize_project_name(real.parent.name, max_len=24)
@@ -709,22 +1975,9 @@ def resolve_guest_workdir(cfg: dict, project_or_path: str) -> str:
                 alias = f"{prefix}{suffix}"
                 i += 1
             print(f"Attaching {real} as ~/work/{alias} (BLAKE3 sync)...")
-            cmd_attach(cfg, str(real), alias)
-            base_cmd, _ = ssh_base_cmd(cfg)
-            for _ in range(80):
-                r = subprocess.run(
-                    [*base_cmd, f"test -d $HOME/work/{shlex.quote(alias)}"],
-                    env=anclav_env(cfg),
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                if r.returncode == 0:
-                    return f"$HOME/work/{shlex.quote(alias)}"
-                time.sleep(0.25)
-            raise RuntimeError(
-                f"Attached {real} as {alias}, but ~/work/{alias} did not appear in the guest within 20s"
-            )
+            _attach_project(cfg, real, alias)
+            _wait_attached_and_init_git(cfg, alias, real)
+            return real, f"work/{alias}"
 
         attached = ", ".join(sorted(by_alias)) or "none"
         raise RuntimeError(
@@ -733,11 +1986,29 @@ def resolve_guest_workdir(cfg: dict, project_or_path: str) -> str:
         )
 
 
+def resolve_guest_workdir(cfg: dict, project_or_path: str) -> str:
+    _, guest_rel = _resolve_project_mapping(cfg, project_or_path)
+    return f"$HOME/{shlex.quote(guest_rel)}"
+
+
 def cmd_shell(cfg: dict, project: str | None, remote_cmd: list[str] | None = None) -> int:
     cmd_up(cfg)
-    base_cmd, _ = ssh_base_cmd(cfg, tty=True)
+    base_cmd, guest_user = ssh_base_cmd(cfg, tty=True)
     if project:
-        target = resolve_guest_workdir(cfg, project)
+        host_workdir, guest_rel = _resolve_project_mapping(cfg, project)
+        if remote_cmd and remote_cmd[0] == "claude":
+            resume_sid = extract_resume_session_id(remote_cmd[1:])
+            if resume_sid:
+                non_tty_cmd, _ = ssh_base_cmd(cfg, tty=False)
+                maybe_auto_import_resume_session(
+                    pathlib.Path(cfg["real_home"]),
+                    non_tty_cmd,
+                    anclav_env(cfg),
+                    host_workdir,
+                    f"/home/{guest_user}/{guest_rel}",
+                    resume_sid,
+                )
+        target = f"$HOME/{shlex.quote(guest_rel)}"
         if remote_cmd:
             inner = f"cd {target} && exec " + " ".join(shlex.quote(c) for c in remote_cmd)
         else:
@@ -752,13 +2023,98 @@ def cmd_shell(cfg: dict, project: str | None, remote_cmd: list[str] | None = Non
     return 0
 
 
+def cmd_import_sessions(
+    cfg: dict,
+    project: str | None,
+    *,
+    session_id: str | None = None,
+    import_all: bool = False,
+    with_memory: bool = False,
+    force: bool = False,
+) -> int:
+    if import_all and (project is not None or session_id is not None):
+        print("Error: --all cannot be combined with a project path or --session.", file=sys.stderr)
+        return 2
+    if session_id is not None:
+        norm_sid = normalize_uuid(session_id)
+        if norm_sid is None:
+            print(f"Error: invalid Claude session UUID: {_sanitize_terminal_text(session_id)}", file=sys.stderr)
+            return 2
+        session_id = norm_sid
+
+    cmd_up(cfg)
+    base_cmd, guest_user = ssh_base_cmd(cfg, tty=False)
+    real_home = pathlib.Path(cfg["real_home"])
+    env = anclav_env(cfg)
+
+    targets: list[tuple[pathlib.Path, str, str | None, tuple[pathlib.Path, pathlib.Path] | None, list[str]]] = []
+    if import_all:
+        meta = profile_meta(cfg)
+        for p in meta.get("projects", []):
+            if "name" in p and "host_path" in p:
+                host_root = pathlib.Path(p["host_path"]).resolve()
+                targets.append((host_root, f"/home/{guest_user}/work/{p['name']}", None, None, []))
+        if not targets:
+            print("No attached projects to import sessions for.")
+            return 0
+    elif project:
+        host_dir, guest_rel = _resolve_project_mapping(cfg, project, allow_attach=False)
+        targets.append((host_dir, f"/home/{guest_user}/{guest_rel}", session_id, None, []))
+    elif session_id:
+        found = find_session_host_project(real_home, session_id)
+        if found is None:
+            print(
+                f"Session {_sanitize_terminal_text(session_id)} not found in host ~/.local/share/claude-guard/home/.claude or ~/.claude.",
+                file=sys.stderr,
+            )
+            return 1
+        chome, src_proj_dir, host_cwd_str = found
+        host_dir, guest_rel = _resolve_project_mapping(cfg, host_cwd_str, allow_attach=False)
+        targets.append((host_dir, f"/home/{guest_user}/{guest_rel}", session_id, (chome, src_proj_dir), [host_cwd_str]))
+    else:
+        host_dir, guest_rel = _resolve_project_mapping(cfg, ".", allow_attach=False)
+        targets.append((host_dir, f"/home/{guest_user}/{guest_rel}", None, None, []))
+
+    total_imp = 0
+    total_skip = 0
+    total_mem = 0
+    for host_dir, guest_cwd, sid, src_override, extra_cwds in targets:
+        res = import_project_sessions(
+            real_home,
+            base_cmd,
+            env,
+            host_dir,
+            guest_cwd,
+            session_id=sid,
+            with_memory=with_memory,
+            force=force,
+            src_override=src_override,
+            extra_old_cwds=extra_cwds,
+        )
+        imp = len(res["imported"])
+        sk = len(res["skipped"])
+        mem = res["memory_files"]
+        total_imp += imp
+        total_skip += sk
+        total_mem += mem
+        if imp or sk or mem:
+            print(f"{host_dir.name} -> {guest_cwd}: imported={imp}, skipped_existing={sk}, memory={mem}")
+        elif not import_all:
+            print(f"{host_dir.name}: no matching sessions found on host.")
+    if import_all:
+        print(f"Total: imported={total_imp}, skipped_existing={total_skip}, memory={total_mem}")
+    return 0
+
+
 def cmd_attach(cfg: dict, host_dir: str, name: str | None) -> None:
     real = expand_host_path(cfg, host_dir).resolve(strict=True)
+    if not real.is_dir():
+        raise RuntimeError(f"Not a directory: {real}")
     alias = sanitize_project_name(name or real.name)
-    args = ["project", "add", cfg["profile"], str(real), f"--as={alias}"]
-    for pat in cfg.get("project_ignores", []):
-        args.extend(["--ignore", pat])
-    run_anclav(cfg, *args)
+    with work_lock(cfg):
+        _attach_project(cfg, real, alias)
+        if vm_running(cfg):
+            _wait_attached_and_init_git(cfg, alias, real)
 
 
 def cmd_status(cfg: dict) -> None:
@@ -766,16 +2122,31 @@ def cmd_status(cfg: dict) -> None:
     print(f"Profile:       {cfg['profile']} ({'running' if vm_running(cfg) else 'stopped'})")
     print(f"SSH filter:    {'up' if pid_alive(run_dir / 'ssh-agent-filter.pid', 'ssh_agent_filter.py') else 'down'}")
     print(f"MCP bridge:    {'up' if pid_alive(run_dir / 'mcp-host-bridge.pid', 'mcp_host_bridge.py') else 'down'}")
+    print(f"Clip image:    {'up' if pid_alive(run_dir / 'clipboard-image-bridge.pid', 'clipboard_image_bridge.py') else 'down'}")
+    print(f"AGY proxy:     {'up' if pid_alive(run_dir / 'agy-proxy-bridge.pid', 'agy_proxy_bridge.py') else 'down'}")
+    print(f"Git idx sync:  {'up' if pid_alive(run_dir / 'git-index-sync.pid', 'git_index_sync.py') else 'down'}")
     print(f"SSH tunnels:   {'up' if pid_alive(run_dir / 'tunnel-supervisor.pid', '_tunnel-supervisor') else 'down'}")
     if vm_running(cfg):
         base_cmd, guest_user = ssh_base_cmd(cfg)
         guest_agent = f"/home/{guest_user}/{cfg['ssh_agent']['guest_sock_rel']}"
         ports = " ".join(str(int(e["guest_port"])) for e in cfg.get("mcps", []) if e.get("enabled", True))
+        agy_check_parts = []
+        for p in enabled_agy_profiles(cfg):
+            pname = p["name"]
+            pport = p["guest_port"]
+            agy_check_parts.append(
+                f"python3 -c 'import socket; s=socket.create_connection((\"127.0.0.1\",{pport}),2); "
+                f"s.sendall(b\"\\x05\\x01\\x00\"); ok=s.recv(2)==b\"\\x05\\x00\"; s.close(); "
+                f"print(\"agy-proxy {pname} ({pport}):\", \"OK\" if ok else \"BAD\")' 2>/dev/null "
+                f"|| echo 'agy-proxy {pname} ({pport}): DOWN'"
+            )
+        agy_checks = "; ".join(agy_check_parts)
         probe = (
             f"SSH_AUTH_SOCK={shlex.quote(guest_agent)} ssh-add -l 2>&1 || true; "
             f"for p in {ports}; do "
             "  printf 'port %s: ' $p; curl -sS --max-time 3 http://127.0.0.1:$p/healthz 2>/dev/null || echo DOWN; echo ''; "
             "done"
+            + (f"; {agy_checks}" if agy_checks else "")
         )
         r = subprocess.run([*base_cmd, probe], env=anclav_env(cfg), capture_output=True, text=True)
         print(r.stdout.strip())
@@ -826,6 +2197,44 @@ def cmd_verify(cfg: dict) -> int:
         if corp_host
         else ""
     )
+
+    agy_profiles = enabled_agy_profiles(cfg)
+    agy_verify_block = ""
+    if agy_profiles:
+        agy_prof_json = json.dumps([(p["name"], p["guest_port"]) for p in agy_profiles])
+        agy_verify_block = f"""
+echo "=== 8. Antigravity CLI (agy) & profile proxies ==="
+if [ -x "$HOME/.local/bin/agy" ]; then
+  echo "  agy: $("$HOME/.local/bin/agy" --version 2>&1 | head -n 1)"
+  if "$HOME/.local/bin/agy" plugin validate "$HOME/.gemini/config/plugins/dots" >/dev/null 2>&1; then
+    echo "  plugin dots: OK"
+  else
+    echo "  plugin dots: FAIL"
+    FAIL=1
+  fi
+else
+  echo "  agy: MISSING"
+  FAIL=1
+fi
+python3 - <<'PY' || FAIL=1
+import pathlib, socket, sys
+bad = 0
+for name, port in {agy_prof_json}:
+    try:
+        s = socket.create_connection(("127.0.0.1", port), 3)
+        s.sendall(b"\\x05\\x01\\x00")
+        ok = s.recv(2) == b"\\x05\\x00"
+        s.close()
+        if not ok:
+            raise RuntimeError("bad SOCKS5 greeting reply")
+        tok = pathlib.Path.home() / ".local/share/agy-profiles" / name / ".gemini/antigravity-cli/antigravity-oauth-token"
+        print(f"  {{name}} (port {{port}}): SOCKS5 OK, auth_file={{'present' if tok.is_file() else 'missing'}}")
+    except Exception as e:
+        print(f"  {{name}} (port {{port}}): FAIL ({{e}})")
+        bad += 1
+sys.exit(1 if bad else 0)
+PY
+"""
 
     verify_script = f"""set -u
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/go/bin:$HOME/go/bin:$PATH"
@@ -903,7 +2312,7 @@ for bin_check in "claude --version" "python3 --version" "uv --version" "node --v
   out="$(printf '%s\\n' "$raw" | head -n 1)"
   printf "  %-8s %s\\n" "$name:" "$out"
 done
-
+{agy_verify_block}
 exit $FAIL
 """
     r = subprocess.run([*base_cmd, "bash -s"], input=verify_script, text=True, env=anclav_env(cfg))
@@ -914,6 +2323,75 @@ exit $FAIL
         return 1
     print("\nALL CHECKS PASSED")
     return 0
+
+
+def _effective_default_dir(cfg: dict, default_dir: str | None) -> str | None:
+    if not default_dir:
+        return None
+    cand = expand_host_path(cfg, default_dir)
+    if not cand.exists():
+        return None
+    try:
+        real = cand.resolve(strict=True)
+    except OSError:
+        return None
+    if not real.is_dir():
+        return None
+    # Keep default_dir if already attached (or inside an attached project); otherwise fall back to ~ if sensitive.
+    try:
+        meta = profile_meta(cfg)
+        for p in meta.get("projects", []):
+            if "host_path" in p:
+                attached_root = pathlib.Path(p["host_path"]).resolve()
+                if real == attached_root or real.is_relative_to(attached_root):
+                    return default_dir
+    except (OSError, RuntimeError):
+        pass
+    if _is_unsafe_auto_attach_dir(cfg, real):
+        return None
+    return default_dir
+
+
+def _handle_agy_cli(cfg: dict, argv: list[str]) -> int:
+    default_dir: str | None = None
+    i = 0
+    if i + 1 < len(argv) and argv[i] == "--default-dir":
+        default_dir = argv[i + 1] or None
+        i += 2
+    if i >= len(argv):
+        print("Usage: anclav-work agy [--default-dir <dir>] <profile> [project_or_dir] [-- args...]", file=sys.stderr)
+        return 2
+    profile = argv[i]
+    raw = argv[i + 1 :]
+    valid_profiles = {p["name"] for p in enabled_agy_profiles(cfg)}
+    if profile not in valid_profiles:
+        avail = ", ".join(sorted(valid_profiles)) or "none"
+        print(f"Error: agy profile {profile!r} is not enabled in config (enabled: {avail}).", file=sys.stderr)
+        return 2
+
+    safe_default = _effective_default_dir(cfg, default_dir)
+    if not raw:
+        project: str | None = safe_default
+        extra: list[str] = []
+    elif raw[0] == "--":
+        extra = raw[1:]
+        is_info_or_indep = bool(extra) and (
+            extra[0] in AGY_INFO_FLAGS or extra[0] in AGY_WORKSPACE_INDEPENDENT_SUBCOMMANDS
+        )
+        project = None if is_info_or_indep else safe_default
+    elif raw[0].startswith("-"):
+        extra = raw
+        project = None if raw[0] in AGY_INFO_FLAGS else safe_default
+    elif raw[0] in AGY_WORKSPACE_INDEPENDENT_SUBCOMMANDS:
+        project = None
+        extra = raw
+    elif raw[0] in AGY_SUBCOMMANDS:
+        project = safe_default
+        extra = raw
+    else:
+        project = raw[0]
+        extra = raw[2:] if len(raw) > 1 and raw[1] == "--" else raw[1:]
+    return cmd_shell(cfg, project, ["agy-profile-vm", profile, *extra])
 
 
 def main() -> int:
@@ -929,6 +2407,8 @@ def main() -> int:
         else:
             extra = raw
         return cmd_shell(cfg, project, ["claude", *extra])
+    if len(sys.argv) >= 2 and sys.argv[1] == "agy":
+        return _handle_agy_cli(cfg, sys.argv[2:])
 
     parser = argparse.ArgumentParser(prog="anclav-work", description="Manage the anclav work sandbox.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -940,23 +2420,49 @@ def main() -> int:
     p_down.add_argument("--vm", action="store_true")
     sub.add_parser("status")
     sub.add_parser("provision")
-    sub.add_parser("sync-config")
+    p_sync = sub.add_parser("sync-config")
+    p_sync.add_argument("--refresh-agy-auth", action="store_true")
     sub.add_parser("verify")
     sub.add_parser("projects")
     p_sh = sub.add_parser("shell")
     p_sh.add_argument("project", nargs="?")
     p_cl = sub.add_parser("claude")
     p_cl.add_argument("args", nargs=argparse.REMAINDER)
+    p_ag = sub.add_parser("agy")
+    p_ag.add_argument("args", nargs=argparse.REMAINDER)
     p_att = sub.add_parser("attach")
     p_att.add_argument("host_dir")
     p_att.add_argument("name", nargs="?")
+    p_imp = sub.add_parser("import-sessions")
+    p_imp.add_argument("project", nargs="?")
+    p_imp.add_argument("--session", dest="session_id", default=None)
+    p_imp.add_argument("--all", dest="import_all", action="store_true")
+    p_imp.add_argument("--with-memory", action="store_true")
+    p_imp.add_argument("--force", action="store_true")
     p_br = sub.add_parser("browser")
     p_br.add_argument("url", nargs="?")
     sub.add_parser("_tunnel-supervisor")
+    p_sgi = sub.add_parser("_sync-guest-git-index")
+    p_sgi.add_argument("--subrepo", default=None)
+    p_sgi.add_argument("alias")
 
     ns = parser.parse_args()
     if ns.cmd == "_tunnel-supervisor":
         return run_tunnel_supervisor(cfg)
+    if ns.cmd == "_sync-guest-git-index":
+        with work_lock(cfg):
+            meta = profile_meta(cfg)
+            for p in meta.get("projects", []):
+                if p.get("name") == ns.alias and "host_path" in p:
+                    ok = ensure_guest_git_index(
+                        cfg,
+                        ns.alias,
+                        pathlib.Path(p["host_path"]).resolve(),
+                        just_attached=False,
+                        subrepo=ns.subrepo,
+                    )
+                    return 0 if ok else 1
+        return 1
     if ns.cmd == "bootstrap":
         return cmd_bootstrap(cfg, explicit_exit=ns.explicit_exit, skip_provision=ns.skip_provision)
     if ns.cmd == "up":
@@ -969,13 +2475,22 @@ def main() -> int:
     elif ns.cmd == "provision":
         cmd_provision(cfg)
     elif ns.cmd == "sync-config":
-        cmd_sync_config(cfg)
+        cmd_sync_config(cfg, refresh_agy_auth=ns.refresh_agy_auth)
     elif ns.cmd == "verify":
         return cmd_verify(cfg)
     elif ns.cmd == "projects":
         run_anclav(cfg, "project", "list", cfg["profile"])
     elif ns.cmd == "attach":
         cmd_attach(cfg, ns.host_dir, ns.name)
+    elif ns.cmd == "import-sessions":
+        return cmd_import_sessions(
+            cfg,
+            ns.project,
+            session_id=ns.session_id,
+            import_all=ns.import_all,
+            with_memory=ns.with_memory,
+            force=ns.force,
+        )
     elif ns.cmd == "browser":
         cmd_up(cfg)
         args = ["browser", cfg["profile"]]
@@ -988,4 +2503,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+    except subprocess.CalledProcessError as exc:
+        print(f"Error: command failed with exit code {exc.returncode}", file=sys.stderr)
+        raise SystemExit(exc.returncode or 1)

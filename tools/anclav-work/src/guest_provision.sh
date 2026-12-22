@@ -80,6 +80,89 @@ if [ ! -x "$SERENA_DIR/venv/bin/serena" ]; then
   uv pip install --python "$SERENA_DIR/venv/bin/python" "serena-agent @ git+https://github.com/oraios/serena.git"
 fi
 
+log "Installing Antigravity CLI (agy) natively inside VM"
+AGY_BIN="$HOME/.local/bin/agy"
+if [ ! -x "$AGY_BIN" ]; then
+  AGY_MANIFEST_URL="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${ARCH}.json"
+  AGY_STAGE="$(mktemp -d)"
+  (
+    trap 'rm -rf "$AGY_STAGE"' EXIT
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$AGY_STAGE/manifest.json" -- "$AGY_MANIFEST_URL"
+    AGY_META="$(python3 - "$AGY_STAGE/manifest.json" <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+url = d.get("url")
+sha512 = d.get("sha512")
+if not isinstance(url, str) or not url.startswith("https://") or any(ch.isspace() or ord(ch) < 32 for ch in url):
+    raise SystemExit("agy manifest: invalid or non-HTTPS url")
+if not isinstance(sha512, str) or not re.fullmatch(r"[0-9a-fA-F]{128}", sha512):
+    raise SystemExit("agy manifest: missing or invalid sha512 checksum")
+print(url)
+print(sha512.lower())
+PY
+)"
+    { read -r AGY_URL; read -r AGY_SHA512; } <<< "$AGY_META"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --connect-timeout 15 --max-time 300 -o "$AGY_STAGE/agy.tar.gz" -- "$AGY_URL"
+    printf '%s  %s\n' "$AGY_SHA512" "$AGY_STAGE/agy.tar.gz" | sha512sum -c -
+    mkdir -m 700 "$AGY_STAGE/unpack"
+    tar -xzf "$AGY_STAGE/agy.tar.gz" -C "$AGY_STAGE/unpack"
+    AGY_FOUND="$(python3 - "$AGY_STAGE/unpack" <<'PY'
+import os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+exact = [p for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink() and p.name in ("antigravity", "agy") and os.access(p, os.X_OK)]
+if len(exact) == 1:
+    print(exact[0])
+    raise SystemExit(0)
+execs = [p for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink() and os.access(p, os.X_OK)]
+if len(execs) == 1:
+    print(execs[0])
+    raise SystemExit(0)
+raise SystemExit(f"agy archive: expected 1 executable, found {len(execs)}")
+PY
+)"
+    mkdir -p -m 700 "$HOME/.local/bin"
+    install -m 700 "$AGY_FOUND" "$AGY_BIN"
+  )
+fi
+
+log "Installing latest native Claude Code inside VM"
+CLAUDE_BIN="$HOME/.local/bin/claude"
+if [ ! -x "$CLAUDE_BIN" ]; then
+  case "$ARCH" in
+    arm64) CLAUDE_PLAT="linux-arm64" ;;
+    amd64) CLAUDE_PLAT="linux-x64" ;;
+    *) echo "Unsupported arch for Claude Code: $ARCH" >&2; exit 1 ;;
+  esac
+  CLAUDE_GCS="https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases"
+  CLAUDE_STAGE="$(mktemp -d)"
+  (
+    trap 'rm -rf "$CLAUDE_STAGE"' EXIT
+    CLAUDE_VER="$(curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -- "$CLAUDE_GCS/latest")"
+    CLAUDE_VER="$(python3 - "$CLAUDE_VER" <<'PY'
+import re, sys
+v = sys.argv[1].strip()
+if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?", v):
+    raise SystemExit(f"Invalid Claude Code version: {v!r}")
+print(v)
+PY
+)"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$CLAUDE_STAGE/manifest.json" -- "$CLAUDE_GCS/$CLAUDE_VER/manifest.json"
+    CLAUDE_SHA256="$(python3 - "$CLAUDE_STAGE/manifest.json" "$CLAUDE_PLAT" <<'PY'
+import json, re, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+chk = d.get("platforms", {}).get(sys.argv[2], {}).get("checksum", "")
+if not isinstance(chk, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", chk):
+    raise SystemExit(f"Invalid Claude Code checksum for {sys.argv[2]}")
+print(chk.lower())
+PY
+)"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --connect-timeout 15 --max-time 300 -o "$CLAUDE_STAGE/claude" -- "$CLAUDE_GCS/$CLAUDE_VER/$CLAUDE_PLAT/claude"
+    printf '%s  %s\n' "$CLAUDE_SHA256" "$CLAUDE_STAGE/claude" | sha256sum -c -
+    mkdir -p -m 700 "$HOME/.local/bin"
+    install -m 700 "$CLAUDE_STAGE/claude" "$CLAUDE_BIN"
+  )
+fi
+
 log "Configuring shell environment (~/.bashrc and ~/.profile)"
 MARKER="# >>> anclav-work env >>>"
 END_MARKER="# <<< anclav-work env <<<"
@@ -121,4 +204,5 @@ echo "cargo:   $(cargo --version)"
 echo "podman:  $(podman --version)"
 echo "kubectl: $(kubectl version --client 2>&1 | head -n 1)"
 echo "serena:  $($SERENA_DIR/venv/bin/serena --help 2>&1 | head -n 1 || true)"
+echo "agy:     $($AGY_BIN --version 2>&1 | head -n 1 || true)"
 log "Guest provisioning complete"

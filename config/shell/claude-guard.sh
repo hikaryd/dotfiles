@@ -4,4 +4,10 @@ case "${PATH-}" in
   *) export PATH="$HOME/.local/bin:${PATH:-/usr/bin:/bin}" ;;
 esac
 unalias claude 2>/dev/null || :
-claude() { "$HOME/.local/bin/claude" "$@"; }
+claude() {
+  if [ -x "$HOME/.local/bin/aclaude" ]; then
+    "$HOME/.local/bin/aclaude" "$@"
+  else
+    "$HOME/.local/bin/claude" "$@"
+  fi
+}

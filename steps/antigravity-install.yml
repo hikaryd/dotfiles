@@ -1,9 +1,9 @@
 - link:
-    ~/.local/bin/agy1:
+    ~/.local/bin/lagy1:
       path: scripts/agy-profile
       create: true
       force: true
-    ~/.local/bin/agy2:
+    ~/.local/bin/lagy2:
       path: scripts/agy-profile
       create: true
       force: true

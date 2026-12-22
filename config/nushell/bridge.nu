@@ -1,6 +1,11 @@
 # Аргументы идут отдельными argv; приватные определения остаются в private.zsh.
 def --wrapped claude [...args: string] {
-  ^($nu.home-dir | path join ".local/bin/claude") ...$args
+  let aclaude = ($nu.home-dir | path join ".local/bin/aclaude")
+  if ($aclaude | path exists) {
+    ^$aclaude ...$args
+  } else {
+    ^($nu.home-dir | path join ".local/bin/claude") ...$args
+  }
 }
 def --wrapped agy [...args: string] {
   ^/bin/zsh -c 'agy "$@"' agy ...$args

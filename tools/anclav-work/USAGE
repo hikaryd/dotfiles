@@ -16,11 +16,16 @@ anclav-work: изолированная Debian 13 microVM для Claude Code и 
 
 Повседневная работа:
   aclaude [dir|alias] [-- args...]   Claude Code в VM (по умолчанию ".", из ~ открывает ~ в VM)
+  agy1 | agy2 [dir|alias] [args...]  Antigravity CLI в VM со своими прокси и профилями
+  lagy1 | lagy2 [args...]            локальный Antigravity CLI на macOS (для работы с файлами хоста)
   ashell  [dir|alias]                shell в VM (по умолчанию ".")
   abrowser [url]                     встроенный Camoufox за прокси профиля
   anclav-work attach <dir> [alias]   подключить папку в ~/work/<alias> (BLAKE3 sync)
   anclav-work projects               список подключённых папок
-  anclav-work sync-config            обновить git/SSH/MCP/правила/скиллы внутри VM
+  anclav-work import-sessions [dir|--all] [--session UUID] [--with-memory] [--force]
+                                     перенести сессии Claude Code из claude-guard / ~/.claude в VM
+  anclav-work sync-config [--refresh-agy-auth]
+                                     обновить git/SSH/MCP/правила/скиллы/профили agy и туннели в VM
   anclav-work status | verify        статус и сквозная проверка изоляции/прокси/Git/MCP
   anclav-work down [--vm]            остановить мосты (с --vm также остановить VM)
 

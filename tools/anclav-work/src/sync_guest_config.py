@@ -3,19 +3,45 @@
 from __future__ import annotations
 
 import base64
+import ctypes
+from datetime import datetime, timezone
+import errno
+import fnmatch
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import pathlib
+import pwd
 import re
 import shlex
+import socket
+import stat
 import subprocess
+import sys
 import tarfile
+import unicodedata
 
 SKILL_SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".ruff_cache"}
 SKILL_SKIP_FILES = {".DS_Store"}
+AGY_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+AGY_RESERVED_PROFILES = {"agy", "agy-profile", "agy-copy-auth", "lagy1", "lagy2"}
+AGY_KEYCHAIN_SERVICE = "gemini"
+AGY_KEYCHAIN_ACCOUNT = "antigravity"
+AGY_KEYCHAIN_PASSWORD_RE = re.compile(
+    rb'^(?:password: 0x([0-9A-Fa-f]+)(?:[ \t]|$)|password: "([^\r\n]*)"\r?$)',
+    re.MULTILINE,
+)
+AGY_SKIP_RULES = {"response-style.md"}
+AGY_ALLOWED_MCP_KEYS = {"command", "args", "env", "cwd", "url", "headers", "disabled", "variables"}
+AGY_NO_PROXY_BASE = "127.0.0.1,localhost,::1,[::1],*.local"
 SSH_KV_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]*)\s*(?:=|\s+)\s*(.+?)\s*$")
+SSH_HOSTNAME_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+SSH_TUNNEL_PORT_BASE = 22300
+SSH_TUNNEL_PORT_SPAN = 700
 
 
 def _unquote_ssh_val(val: str) -> str:
@@ -23,6 +49,395 @@ def _unquote_ssh_val(val: str) -> str:
     if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
         return val[1:-1]
     return val
+
+
+_IPV4_THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")
+
+
+def _fd_has_quarantine_xattr(fd: int) -> bool:
+    if sys.platform == "darwin":
+        # Darwin fgetxattr(fd, name, value, size, position, options); ENOATTR=93.
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        libc.fgetxattr.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_int,
+        ]
+        libc.fgetxattr.restype = ctypes.c_ssize_t
+        rc = libc.fgetxattr(fd, b"com.apple.quarantine", None, 0, 0, 0)
+        if rc >= 0:
+            return True
+        err = ctypes.get_errno()
+        return err != 93  # Fail closed on unexpected errors.
+    if hasattr(os, "listxattr"):
+        try:
+            attrs = os.listxattr(fd)
+        except OSError:
+            return True
+        return "com.apple.quarantine" in attrs
+    return False
+
+
+def _is_safe_ip_literal(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _is_safe_ip_literal(ip.ipv4_mapped)
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _IPV4_THIS_NETWORK:
+        return False
+    return not (
+        ip.is_loopback
+        or ip.is_unspecified
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+    )
+
+
+def _is_allowed_ssh_tunnel_target(host: str, port: int) -> bool:
+    if not (1 <= port <= 65535):
+        return False
+    if not host or any(ch in host for ch in ("%", "*", "?", " ", "\t", "\n", "\r", "/")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        # Reject legacy/shorthand numeric IPv4 literals (e.g. 127.1, 0x7f000001, 2130706433, 0).
+        try:
+            socket.inet_aton(host)
+            return False
+        except OSError:
+            pass
+        low = host.lower()
+        if low in ("localhost", "localhost.localdomain") or low.endswith(".localhost"):
+            return False
+        if not SSH_HOSTNAME_RE.match(host):
+            return False
+        labels = low.split(".")
+        if labels[-1].isdigit() or labels[-1].startswith("0x"):
+            return False
+        return True
+    return _is_safe_ip_literal(ip)
+
+
+def _split_ssh_conf_blocks(raw_lines: list[str]) -> list[dict]:
+    blocks: list[dict] = []
+    cur: dict | None = None
+    preamble: list[str] = []
+    preamble_opts: dict[str, str] = {}
+    for line in raw_lines:
+        stripped = line.strip()
+        m = SSH_KV_RE.match(line) if stripped and not stripped.startswith("#") else None
+        kw = m.group(1).lower() if m else ""
+        if kw in ("host", "match"):
+            if cur is None and preamble:
+                blocks.append({"kind": "preamble", "header_val": "", "lines": preamble, "opts": preamble_opts})
+                preamble = []
+                preamble_opts = {}
+            elif cur is not None:
+                blocks.append(cur)
+            cur = {"kind": kw, "header_val": m.group(2).strip(), "lines": [line], "opts": {}}
+            continue
+        if cur is None:
+            preamble.append(line)
+            if m:
+                preamble_opts.setdefault(kw, _unquote_ssh_val(m.group(2)))
+        else:
+            cur["lines"].append(line)
+            if m:
+                val = _unquote_ssh_val(m.group(2))
+                cur["opts"].setdefault(kw, val)
+    if cur is not None:
+        blocks.append(cur)
+    elif preamble:
+        blocks.append({"kind": "preamble", "header_val": "", "lines": preamble, "opts": preamble_opts})
+    return blocks
+
+
+def _sanitize_terminal_text(text: str, max_len: int = 200) -> str:
+    cleaned = "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Cf") else ch
+        for ch in text
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return (cleaned[: max_len - 3] + "...") if len(cleaned) > max_len else cleaned
+
+
+def _extract_match_host_patterns(header_val: str) -> tuple[list[str], list[str], bool]:
+    """Returns (originalhost_patterns, host_patterns, applies_broadly_without_host_filter)."""
+    orig_patterns: list[str] = []
+    host_patterns: list[str] = []
+    try:
+        tokens = shlex.split(header_val)
+    except ValueError:
+        return [], [], True
+    saw_host_filter = False
+    i = 0
+    while i < len(tokens):
+        raw_tok = tokens[i]
+        low_tok = raw_tok.lower().lstrip("!")
+        key, sep, _ = low_tok.partition("=")
+        orig_val = raw_tok.split("=", 1)[1] if sep else ""
+        if key in ("originalhost", "host"):
+            if raw_tok.startswith("!"):
+                return [], [], True
+            saw_host_filter = True
+            if not sep and i + 1 < len(tokens):
+                orig_val = tokens[i + 1]
+                i += 2
+            else:
+                i += 1
+            target_list = orig_patterns if key == "originalhost" else host_patterns
+            for pat in orig_val.split(","):
+                pat = pat.strip()
+                if pat.startswith("!"):
+                    return [], [], True
+                if pat:
+                    target_list.append(pat)
+            continue
+        if key in ("user", "localuser", "localnetwork", "address", "rdomain", "tagged", "exec", "command", "version") and not sep:
+            i += 2
+            continue
+        i += 1
+    broad = (not saw_host_filter) or (not orig_patterns and not host_patterns)
+    return orig_patterns, host_patterns, broad
+
+
+def _read_unquarantined_regular_conf(path: pathlib.Path, allowed_root: pathlib.Path, max_bytes: int = 256 * 1024) -> str | None:
+    """Opens a non-symlink regular file under allowed_root and checks quarantine on the open fd (no TOCTOU)."""
+    try:
+        if path.is_symlink():
+            return None
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved.is_relative_to(allowed_root):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return None
+        if _fd_has_quarantine_xattr(fd):
+            safe_name = _sanitize_terminal_text(path.name, max_len=120)
+            print(f"Warning: skipping quarantined SSH config {safe_name} (came from guest)", file=sys.stderr)
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            raw = stream.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        return raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _load_local_ssh_conf_files(dots_dir: pathlib.Path) -> list[tuple[str, list[str]]]:
+    dots_root = dots_dir.resolve() if dots_dir.exists() else None
+    dots_ssh = dots_dir / "config/ssh"
+    if dots_root is None or not dots_ssh.exists() or dots_ssh.is_symlink():
+        return []
+    ssh_resolved = dots_ssh.resolve()
+    if not ssh_resolved.is_relative_to(dots_root):
+        return []
+    out: list[tuple[str, list[str]]] = []
+    for p in sorted(dots_ssh.glob("*.local.conf")):
+        text = _read_unquarantined_regular_conf(p, ssh_resolved)
+        if text is None:
+            continue
+        out.append((p.name, text.splitlines()))
+    return out
+
+
+_CONFLICTING_SSH_OPTS = ("hostname", "port", "proxyjump", "proxycommand")
+
+
+def _ssh_patterns_match_alias(patterns: list[str], alias: str) -> bool:
+    matched = False
+    for pat in patterns:
+        if pat.startswith("!"):
+            if fnmatch.fnmatchcase(alias, pat[1:]):
+                return False
+        elif fnmatch.fnmatchcase(alias, pat):
+            matched = True
+    return matched
+
+
+def _parse_local_ssh_confs(dots_dir: pathlib.Path) -> tuple[list[tuple[str, list[dict]]], list[tuple[str, int]]]:
+    parsed_files: list[tuple[str, list[dict]]] = []
+    all_blocks: list[dict] = []
+    for fname, raw_lines in _load_local_ssh_conf_files(dots_dir):
+        blocks = _split_ssh_conf_blocks(raw_lines)
+        parsed_files.append((fname, blocks))
+        all_blocks.extend(blocks)
+
+    # Pass 1 (across ALL *.local.conf files): collect global/Match/Host overrides.
+    global_override = False
+    match_routing_orig_pats: list[str] = []
+    match_routing_host_pats: list[str] = []
+    # Any `Match host ...` (even setting only User/IdentityFile) depends on target HostName (or rewritten 127.0.0.1).
+    match_any_host_pats: list[str] = []
+    host_blocks_with_routing: list[tuple[dict, list[str]]] = []
+
+    for blk in all_blocks:
+        opts = blk["opts"]
+        touches_routing = any(k in opts for k in _CONFLICTING_SSH_OPTS)
+        if blk["kind"] == "preamble":
+            if touches_routing:
+                global_override = True
+            continue
+        if blk["kind"] == "match":
+            orig_pats, host_pats, broad = _extract_match_host_patterns(blk["header_val"])
+            match_any_host_pats.extend(host_pats)
+            if touches_routing:
+                if broad:
+                    global_override = True
+                else:
+                    match_routing_orig_pats.extend(orig_pats)
+                    match_routing_host_pats.extend(host_pats)
+            continue
+        if blk["kind"] == "host":
+            try:
+                pats = shlex.split(blk["header_val"])
+            except ValueError:
+                pats = blk["header_val"].split()
+            blk["_host_patterns"] = pats
+            if touches_routing:
+                host_blocks_with_routing.append((blk, pats))
+
+    if global_override:
+        return parsed_files, []
+
+    # Pass 2: mark direct Host blocks safe to tunnel only when no other Match/Host block conflicts.
+    endpoints: list[tuple[str, int]] = []
+    for blk in all_blocks:
+        if blk["kind"] != "host":
+            continue
+        opts = blk["opts"]
+        if "proxyjump" in opts or "proxycommand" in opts:
+            continue
+        pats = blk.get("_host_patterns", [])
+        literal_aliases = [a for a in pats if not a.startswith("!") and "*" not in a and "?" not in a]
+        if not literal_aliases or len(literal_aliases) != len(pats):
+            continue
+        hn = opts.get("hostname", "")
+        port_raw = opts.get("port", "22")
+        try:
+            port = int(port_raw)
+        except ValueError:
+            continue
+        if not _is_allowed_ssh_tunnel_target(hn, port):
+            continue
+        hn_low = hn.lower()
+        if any(
+            fnmatch.fnmatchcase(alias.lower(), mpat.lower())
+            for alias in literal_aliases
+            for mpat in match_routing_orig_pats
+        ):
+            continue
+        if any(
+            fnmatch.fnmatchcase(cand, mpat.lower())
+            for cand in (hn_low, "127.0.0.1", *(a.lower() for a in literal_aliases))
+            for mpat in match_routing_host_pats
+        ):
+            continue
+        if any(
+            fnmatch.fnmatchcase(cand, mpat.lower())
+            for cand in (hn_low, "127.0.0.1")
+            for mpat in match_any_host_pats
+        ):
+            continue
+        if any(
+            other is not blk and _ssh_patterns_match_alias(other_pats, alias)
+            for alias in literal_aliases
+            for other, other_pats in host_blocks_with_routing
+        ):
+            continue
+        blk["tunnel_endpoint"] = (hn, port)
+        endpoints.append((hn, port))
+
+    return parsed_files, sorted(set(endpoints))
+
+
+def _assign_ssh_tunnel_ports(
+    endpoints: list[tuple[str, int]],
+    used_ports: set[int],
+    corp_endpoint: tuple[str, int, int] | None = None,
+) -> dict[tuple[str, int], int]:
+    mapping: dict[tuple[str, int], int] = {}
+    reserved = set(used_ports)
+    if corp_endpoint is not None:
+        chost, cport, cgport = corp_endpoint
+        mapping[(chost, cport)] = cgport
+        reserved.add(cgport)
+    for host, port in sorted(set(endpoints)):
+        if (host, port) in mapping:
+            continue
+        digest = hashlib.sha256(f"{host}:{port}".encode("utf-8")).digest()
+        slot = int.from_bytes(digest[:4], "big") % SSH_TUNNEL_PORT_SPAN
+        for offset in range(SSH_TUNNEL_PORT_SPAN):
+            cand = SSH_TUNNEL_PORT_BASE + ((slot + offset) % SSH_TUNNEL_PORT_SPAN)
+            if cand not in reserved:
+                reserved.add(cand)
+                mapping[(host, port)] = cand
+                break
+        else:
+            raise RuntimeError("Exhausted SSH tunnel port pool")
+    return mapping
+
+
+def _tunnel_ssh_hosts_enabled(cfg: dict) -> bool:
+    agent_cfg = cfg.get("ssh_agent", {})
+    if not agent_cfg.get("sync_ssh_hosts"):
+        return False
+    return bool(agent_cfg.get("tunnel_ssh_hosts", True))
+
+
+def _reserved_guest_ports(cfg: dict) -> tuple[set[int], tuple[str, int, int] | None]:
+    used: set[int] = set()
+    g = cfg.get("git", {})
+    corp_host = (g.get("corp_ssh_host") or "").strip()
+    corp_ep: tuple[str, int, int] | None = None
+    if corp_host:
+        cport = int(g.get("corp_ssh_remote_port", 22))
+        cgport = int(g.get("corp_ssh_guest_port", 2222))
+        used.add(cgport)
+        corp_ep = (corp_host, cport, cgport)
+    for entry in cfg.get("mcps", []):
+        if entry.get("enabled", True) and "guest_port" in entry:
+            used.add(int(entry["guest_port"]))
+    for entry in cfg.get("agy_profiles", []):
+        if isinstance(entry, dict) and entry.get("enabled", True) and "guest_port" in entry:
+            used.add(int(entry["guest_port"]))
+    return used, corp_ep
+
+
+def collect_ssh_tunnel_targets(cfg: dict) -> list[tuple[str, int, int]]:
+    """Returns deterministic list of (target_host, target_port, guest_port) for *.local.conf reverse tunnels."""
+    if not _tunnel_ssh_hosts_enabled(cfg):
+        return []
+    real_home = pathlib.Path(cfg["real_home"])
+    dots_dir = _expand(real_home, cfg.get("dots_dir") or "~/dots")
+    _, endpoints = _parse_local_ssh_confs(dots_dir)
+    if not endpoints:
+        return []
+    used, corp_ep = _reserved_guest_ports(cfg)
+    port_map = _assign_ssh_tunnel_ports(endpoints, used, corp_endpoint=corp_ep)
+    corp_key = (corp_ep[0], corp_ep[1]) if corp_ep else None
+    out: list[tuple[str, int, int]] = []
+    for host, port in endpoints:
+        if corp_key is not None and (host, port) == corp_key:
+            continue
+        out.append((host, port, port_map[(host, port)]))
+    return out
 
 
 def extract_known_hosts(host_known_hosts: pathlib.Path, hostnames: list[str]) -> str:
@@ -71,6 +486,7 @@ def collect_ssh_public_bundle(
     upstream_sock: str,
     sync_hosts: bool,
     key_names: list[str],
+    tunnel_port_map: dict[tuple[str, int], int] | None = None,
 ) -> dict:
     """Collects only public keys (.pub), optional host known_hosts files, and *.local.conf."""
     pub_files: dict[str, str] = {}
@@ -114,46 +530,52 @@ def collect_ssh_public_bundle(
             "key_name_to_pub": key_name_to_pub,
         }
 
-    def flush_block(block: dict[str, str]) -> None:
-        alias = block.get("hostkeyalias")
-        if alias:
-            extra_known_hostnames.append(alias)
-        hn = block.get("hostname")
-        port = block.get("port")
-        if hn and hn not in ("127.0.0.1", "localhost", "::1"):
-            if port and port != "22":
-                extra_known_hostnames.append(f"[{hn}]:{port}")
-            extra_known_hostnames.append(hn)
+    parsed_files, _ = _parse_local_ssh_confs(dots_dir)
+    for fname, blocks in parsed_files:
+        out_lines: list[str] = []
+        for blk in blocks:
+            opts = blk["opts"]
+            alias = opts.get("hostkeyalias")
+            if alias:
+                extra_known_hostnames.append(alias)
+            hn = opts.get("hostname")
+            port = opts.get("port")
+            if hn and hn not in ("127.0.0.1", "localhost", "::1"):
+                if port and port != "22":
+                    extra_known_hostnames.append(f"[{hn}]:{port}")
+                extra_known_hostnames.append(hn)
 
-    dots_ssh = dots_dir / "config/ssh"
-    if dots_ssh.is_dir():
-        for p in sorted(dots_ssh.glob("*.local.conf")):
-            if not p.is_file():
-                continue
-            raw_lines = p.read_text(encoding="utf-8").splitlines()
-            cleaned_lines: list[str] = []
-            cur_block: dict[str, str] = {}
-            for line in raw_lines:
-                stripped = line.strip()
-                if not stripped or stripped.startswith("#"):
-                    cleaned_lines.append(line)
+            ep = blk.get("tunnel_endpoint")
+            guest_port = tunnel_port_map.get(ep) if (tunnel_port_map and ep) else None
+            has_port_line = "port" in opts
+            has_hka_line = "hostkeyalias" in opts
+
+            for idx, line in enumerate(blk["lines"]):
+                if idx == 0 and blk["kind"] in ("host", "match"):
+                    out_lines.append(line)
                     continue
-                m = SSH_KV_RE.match(line)
+                stripped = line.strip()
+                m = SSH_KV_RE.match(line) if stripped and not stripped.startswith("#") else None
                 if not m:
-                    cleaned_lines.append(line)
+                    out_lines.append(line)
                     continue
                 kw = m.group(1).lower()
-                val = _unquote_ssh_val(m.group(2))
                 if kw == "identityagent":
                     continue
-                cleaned_lines.append(line)
-                if kw in ("host", "match"):
-                    flush_block(cur_block)
-                    cur_block = {}
-                elif kw in ("hostname", "port", "hostkeyalias"):
-                    cur_block.setdefault(kw, val)
-            flush_block(cur_block)
-            conf_files[p.name] = "\n".join(cleaned_lines) + "\n"
+                if guest_port is not None and kw == "hostname":
+                    indent = line[: len(line) - len(line.lstrip())]
+                    out_lines.append(f"{indent}HostName 127.0.0.1")
+                    if not has_port_line:
+                        out_lines.append(f"{indent}Port {guest_port}")
+                    if not has_hka_line and ep is not None:
+                        out_lines.append(f"{indent}HostKeyAlias {corp_known_host_key(ep[0], ep[1])}")
+                    continue
+                if guest_port is not None and kw == "port":
+                    indent = line[: len(line) - len(line.lstrip())]
+                    out_lines.append(f"{indent}Port {guest_port}")
+                    continue
+                out_lines.append(line)
+        conf_files[fname] = "\n".join(out_lines) + "\n"
 
     return {
         "pub_files": pub_files,
@@ -233,7 +655,66 @@ def _read_git_user_inc(path: pathlib.Path) -> tuple[str, str]:
     return name, email
 
 
-def build_guest_gitconfig(cfg: dict, real_home: pathlib.Path) -> tuple[str, str]:
+def _read_bounded_text(
+    path: pathlib.Path,
+    allowed_roots: tuple[pathlib.Path, ...],
+    max_bytes: int = 256 * 1024,
+) -> str | None:
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return None
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(resolved, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            raw = stream.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        return raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def load_global_gitignore(dots_dir: pathlib.Path, real_home: pathlib.Path) -> str | None:
+    dots_root = dots_dir.resolve() if dots_dir.exists() else None
+    home_root = real_home.resolve() if real_home.exists() else None
+    dots_git = dots_dir / "config/git"
+    dots_git_resolved = None
+    if dots_root is not None and dots_git.exists() and not dots_git.is_symlink():
+        cand = dots_git.resolve()
+        if cand.is_relative_to(dots_root):
+            dots_git_resolved = cand
+    if dots_git_resolved is not None:
+        text = _read_bounded_text(dots_git / ".gitignore_global", (dots_git_resolved,))
+        if text is not None:
+            return text
+    xdg_git = real_home / ".config/git"
+    allowed: list[pathlib.Path] = []
+    if dots_git_resolved is not None:
+        allowed.append(dots_git_resolved)
+    if home_root is not None and xdg_git.exists() and not xdg_git.is_symlink():
+        cand_xdg = xdg_git.resolve()
+        if cand_xdg.is_relative_to(home_root):
+            allowed.append(cand_xdg)
+    if not allowed:
+        return None
+    return _read_bounded_text(xdg_git / "ignore", tuple(allowed))
+
+
+def build_guest_gitconfig(cfg: dict, real_home: pathlib.Path, *, has_global_ignore: bool = False) -> tuple[str, str]:
     g = cfg["git"]
     inc_name, inc_email = _read_git_user_inc(real_home / ".config/git/identity-private.inc")
     pers_inc_name, pers_inc_email = _read_git_user_inc(real_home / ".config/git/private.inc")
@@ -269,13 +750,18 @@ def build_guest_gitconfig(cfg: dict, real_home: pathlib.Path) -> tuple[str, str]
             f'[url "ssh://git@{corp_host}:{corp_guest_port}/"]\n'
             f"\tinsteadOf = ssh://git@{corp_host}:{corp_remote_port}/"
         )
+    core_lines = [
+        "[core]",
+        "\twhitespace = error",
+        "\tpreloadindex = true",
+    ]
+    if has_global_ignore:
+        core_lines.append("\texcludesFile = ~/.config/git/ignore")
     parts.append(
         "[init]\n"
         "\tdefaultBranch = dev\n"
-        "[core]\n"
-        "\twhitespace = error\n"
-        "\tpreloadindex = true\n"
-        "[push]\n"
+        + "\n".join(core_lines)
+        + "\n[push]\n"
         "\tdefault = current\n"
         "\tautoSetupRemote = true\n"
         "\tfollowTags = true\n"
@@ -359,12 +845,57 @@ def build_guest_mcps(cfg: dict, guest_home: str) -> dict:
     return mcps
 
 
+def _pack_skill_tree(tar: tarfile.TarFile, skills_dir: pathlib.Path, arc_prefix: str) -> None:
+    if not skills_dir.is_dir():
+        return
+    for entry in sorted(skills_dir.iterdir()):
+        if entry.name.startswith(".") or not (entry / "SKILL.md").is_file():
+            continue
+        try:
+            skill_root = entry.resolve(strict=True)
+            root_st = skill_root.stat()
+        except OSError:
+            continue
+
+        def walk_skill(cur: pathlib.Path, rel: pathlib.Path, ancestors: frozenset[tuple[int, int]]) -> None:
+            try:
+                children = sorted(cur.iterdir(), key=lambda p: p.name)
+            except OSError:
+                return
+            for child in children:
+                name = child.name
+                if name in SKILL_SKIP_FILES:
+                    continue
+                try:
+                    resolved = child.resolve(strict=True)
+                    st = resolved.stat()
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(skill_root):
+                    continue
+                if resolved.is_dir():
+                    if name in SKILL_SKIP_DIRS:
+                        continue
+                    dev_ino = (st.st_dev, st.st_ino)
+                    if dev_ino in ancestors:
+                        continue
+                    walk_skill(child, rel / name, ancestors | {dev_ino})
+                elif resolved.is_file():
+                    arc = pathlib.Path(arc_prefix) / entry.name / rel / name
+                    tar.add(resolved, arcname=str(arc))
+
+        walk_skill(skill_root, pathlib.Path("."), frozenset({(root_st.st_dev, root_st.st_ino)}))
+
+
 def make_assets_tar(dots_dir: pathlib.Path, real_home: pathlib.Path) -> bytes:
     """Packs rules, agents, and skills while blocking symlink escapes outside each source root and cycles."""
     buf = io.BytesIO()
     dots_resolved = dots_dir.resolve() if dots_dir.exists() else dots_dir
+    home_resolved = real_home.resolve() if real_home.exists() else real_home
+    uid = os.getuid()
     with tarfile.open(fileobj=buf, mode="w:gz", dereference=True) as tar:
         claude_cfg = dots_dir / "config/claude"
+        seen_rules: set[str] = set()
         for kind in ("rules", "agents"):
             src_dir = claude_cfg / kind
             if src_dir.is_dir():
@@ -375,68 +906,795 @@ def make_assets_tar(dots_dir: pathlib.Path, real_home: pathlib.Path) -> bytes:
                         continue
                     if resolved.is_file() and resolved.is_relative_to(dots_resolved):
                         tar.add(resolved, arcname=f"{kind}/{f.name}")
-        skills_dir = real_home / ".agents/skills"
-        if skills_dir.is_dir():
-            for entry in sorted(skills_dir.iterdir()):
-                if entry.name.startswith(".") or not (entry / "SKILL.md").is_file():
+                        if kind == "rules":
+                            seen_rules.add(f.name)
+        # Also include user-local private rules (~/.claude/rules) owned by the user.
+        local_rules = real_home / ".claude/rules"
+        if local_rules.is_dir() and not local_rules.is_symlink():
+            for f in sorted(local_rules.glob("*.md")):
+                if f.name in seen_rules or f.is_symlink():
                     continue
                 try:
-                    skill_root = entry.resolve(strict=True)
-                    root_st = skill_root.stat()
+                    resolved = f.resolve(strict=True)
+                    st = resolved.stat()
                 except OSError:
                     continue
-
-                def walk_skill(cur: pathlib.Path, rel: pathlib.Path, ancestors: frozenset[tuple[int, int]]) -> None:
-                    try:
-                        children = sorted(cur.iterdir(), key=lambda p: p.name)
-                    except OSError:
-                        return
-                    for child in children:
-                        name = child.name
-                        if name in SKILL_SKIP_FILES:
-                            continue
-                        try:
-                            resolved = child.resolve(strict=True)
-                            st = resolved.stat()
-                        except OSError:
-                            continue
-                        if not resolved.is_relative_to(skill_root):
-                            continue
-                        if resolved.is_dir():
-                            if name in SKILL_SKIP_DIRS:
-                                continue
-                            dev_ino = (st.st_dev, st.st_ino)
-                            if dev_ino in ancestors:
-                                continue
-                            walk_skill(child, rel / name, ancestors | {dev_ino})
-                        elif resolved.is_file():
-                            arc = pathlib.Path("skills") / entry.name / rel / name
-                            tar.add(resolved, arcname=str(arc))
-
-                walk_skill(skill_root, pathlib.Path("."), frozenset({(root_st.st_dev, root_st.st_ino)}))
+                if resolved.is_file() and resolved.is_relative_to(home_resolved) and st.st_uid == uid:
+                    tar.add(resolved, arcname=f"rules/{f.name}")
+        _pack_skill_tree(tar, real_home / ".agents/skills", "skills")
+        _pack_skill_tree(tar, real_home / ".gemini/config/skills", "gemini_skills")
     return buf.getvalue()
 
 
+def _read_owned_regular_bytes(path: pathlib.Path, max_bytes: int = 256 * 1024) -> bytes | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > max_bytes:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            raw = stream.read(max_bytes + 1)
+        return None if len(raw) > max_bytes else raw
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def collect_agy_rules(dots_dir: pathlib.Path, real_home: pathlib.Path) -> str:
+    rules_by_name: dict[str, str] = {}
+    sources = [
+        dots_dir / "config/antigravity/rules",
+        dots_dir / "config/claude/rules",
+        real_home / ".claude/rules",
+        real_home / ".config/antigravity/rules",
+    ]
+    for src in sources:
+        if not src.is_dir() or src.is_symlink():
+            continue
+        for item in sorted(src.glob("*.md")):
+            if item.name in AGY_SKIP_RULES or item.is_symlink():
+                continue
+            raw = _read_owned_regular_bytes(item, max_bytes=128 * 1024)
+            if raw is None:
+                continue
+            try:
+                text = raw.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                continue
+            if text:
+                rules_by_name[item.name] = text
+    sections = list(rules_by_name.values())
+    return ("\n\n".join(sections) + "\n") if sections else ""
+
+
+def collect_agy_agents(dots_dir: pathlib.Path, real_home: pathlib.Path) -> dict[str, str]:
+    agents: dict[str, str] = {}
+    for src in (dots_dir / "config/antigravity/agents", real_home / ".config/antigravity/agents"):
+        if not src.is_dir() or src.is_symlink():
+            continue
+        for item in sorted(src.glob("*.md")):
+            if item.is_symlink():
+                continue
+            raw = _read_owned_regular_bytes(item, max_bytes=128 * 1024)
+            if raw is None:
+                continue
+            try:
+                agents[item.name] = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+    return agents
+
+
+def build_agy_plugin_mcp(cfg: dict, guest_home: str) -> dict:
+    servers: dict[str, dict] = {}
+    for entry in cfg.get("mcps", []):
+        if not entry.get("enabled", True):
+            continue
+        servers[entry["name"]] = {"url": f"http://127.0.0.1:{int(entry['guest_port'])}/mcp"}
+    for name, entry in cfg.get("guest_mcps", {}).items():
+        if not isinstance(entry, dict):
+            continue
+        cleaned = {k: v for k, v in entry.items() if k in AGY_ALLOWED_MCP_KEYS}
+        if cleaned.get("url") or cleaned.get("command"):
+            servers[name] = cleaned
+    servers["serena"] = {
+        "command": f"{guest_home}/.local/share/serena/venv/bin/serena",
+        "args": [
+            "start-mcp-server",
+            "--context",
+            "antigravity",
+            "--agent-interface",
+            "tools",
+            "--language-backend",
+            "LSP",
+            "--project-from-cwd",
+            "--enable-web-dashboard",
+            "false",
+            "--open-web-dashboard",
+            "false",
+            "--enable-gui-log-window",
+            "false",
+        ],
+        "env": {
+            "SERENA_HOME": f"{guest_home}/.local/share/serena",
+            "PATH": f"{guest_home}/.local/bin:{guest_home}/.cargo/bin:/usr/local/go/bin:{guest_home}/go/bin:/usr/local/bin:/usr/bin:/bin",
+        },
+    }
+    return {"mcpServers": servers}
+
+
+def load_agy_powerline(dots_dir: pathlib.Path, real_home: pathlib.Path) -> dict:
+    out: dict[str, str | None] = {"config_json": None, "statusline_js_b64": None, "install_json": None}
+    cfg_raw = _read_owned_regular_bytes(dots_dir / "config/antigravity/agy-powerline.json", max_bytes=64 * 1024)
+    if cfg_raw is not None:
+        try:
+            out["config_json"] = cfg_raw.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    pl_dir = real_home / ".agy-powerline"
+    js_raw = _read_owned_regular_bytes(pl_dir / "statusline.js", max_bytes=2 * 1024 * 1024)
+    if js_raw is not None:
+        out["statusline_js_b64"] = base64.b64encode(js_raw).decode("ascii")
+    inst_raw = _read_owned_regular_bytes(pl_dir / "install.json", max_bytes=16 * 1024)
+    if inst_raw is not None:
+        try:
+            out["install_json"] = inst_raw.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    return out
+
+
+def _parse_iso_expiry(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    s = raw.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _decode_agy_token_blob(raw: bytes) -> dict | None:
+    raw = raw.strip()
+    if raw.startswith(b"go-keyring-base64:"):
+        b64_part = raw[len(b"go-keyring-base64:") :].strip()
+        try:
+            raw = base64.b64decode(b64_part, validate=True)
+        except ValueError:
+            return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("token"), dict):
+        return None
+    return data
+
+
+def _read_host_keychain_agy_token(profile_home: pathlib.Path, user_name: str) -> dict | None:
+    if sys.platform != "darwin":
+        return None
+    kc = profile_home / "Library/Keychains/login.keychain-db"
+    try:
+        info = kc.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        return None
+    env = {"HOME": str(profile_home), "PATH": "/usr/bin:/bin", "USER": user_name}
+    # Isolated profile keychains are created with an empty password; unlock before reading after reboot.
+    try:
+        subprocess.run(
+            ["/usr/bin/security", "unlock-keychain", "-p", "", str(kc)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+        )
+        r = subprocess.run(
+            [
+                "/usr/bin/security",
+                "find-generic-password",
+                "-s",
+                AGY_KEYCHAIN_SERVICE,
+                "-a",
+                AGY_KEYCHAIN_ACCOUNT,
+                "-g",
+                str(kc),
+            ],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    m = AGY_KEYCHAIN_PASSWORD_RE.search(r.stderr)
+    if not m:
+        return None
+    if m.group(1) is not None:
+        try:
+            raw = bytes.fromhex(m.group(1).decode("ascii"))
+        except ValueError:
+            return None
+    else:
+        raw = m.group(2)
+    return _decode_agy_token_blob(raw)
+
+
+def extract_host_agy_auth(real_home: pathlib.Path, profile: str) -> str | None:
+    profile_home = real_home / ".local/share/agy-profiles" / profile
+    if not profile_home.is_dir() or profile_home.is_symlink():
+        return None
+    file_tok: dict | None = None
+    raw_file = _read_owned_regular_bytes(profile_home / ".gemini/antigravity-cli/antigravity-oauth-token", max_bytes=64 * 1024)
+    if raw_file is not None:
+        file_tok = _decode_agy_token_blob(raw_file)
+
+    user_name = pwd.getpwuid(os.getuid()).pw_name
+    kc_tok = _read_host_keychain_agy_token(profile_home, user_name)
+
+    chosen: dict | None = None
+    if file_tok is not None and kc_tok is not None:
+        f_exp = _parse_iso_expiry(file_tok.get("token", {}).get("expiry"))
+        k_exp = _parse_iso_expiry(kc_tok.get("token", {}).get("expiry"))
+        if k_exp is not None and (f_exp is None or k_exp > f_exp):
+            chosen = kc_tok
+        else:
+            chosen = file_tok
+    else:
+        chosen = file_tok if file_tok is not None else kc_tok
+
+    if chosen is None:
+        return None
+    return json.dumps(chosen, ensure_ascii=False) + "\n"
+
+
+def _load_attached_projects(cfg: dict, real_home: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
+    prof_json = real_home / "Library/Application Support/Anclav/profiles" / cfg["profile"] / "profile.json"
+    raw = _read_owned_regular_bytes(prof_json, max_bytes=512 * 1024)
+    if raw is None:
+        return []
+    try:
+        meta = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return []
+    out: list[tuple[pathlib.Path, str]] = []
+    for p in meta.get("projects", []):
+        if isinstance(p, dict) and isinstance(p.get("name"), str) and isinstance(p.get("host_path"), str):
+            try:
+                out.append((pathlib.Path(p["host_path"]).resolve(), p["name"]))
+            except OSError:
+                continue
+    return out
+
+
+def _adapt_agy_settings_for_guest(
+    host_settings: dict,
+    profile_name: str,
+    guest_home: str,
+    real_home: pathlib.Path,
+    attached_projects: list[tuple[pathlib.Path, str]],
+    has_powerline_js: bool,
+) -> dict:
+    out: dict = {}
+    if isinstance(host_settings.get("allowNonWorkspaceAccess"), bool):
+        out["allowNonWorkspaceAccess"] = host_settings["allowNonWorkspaceAccess"]
+    if isinstance(host_settings.get("model"), str) and host_settings["model"].strip():
+        out["model"] = host_settings["model"]
+
+    host_perms = host_settings.get("permissions")
+    if isinstance(host_perms, dict):
+        cleaned_perms: dict = {}
+        for k, v in host_perms.items():
+            if isinstance(v, list):
+                cleaned_perms[k] = [
+                    item
+                    for item in v
+                    if isinstance(item, str)
+                    and str(real_home) not in item
+                    and "/Users/" not in item
+                    and "/opt/homebrew/" not in item
+                ]
+        if cleaned_perms:
+            out["permissions"] = cleaned_perms
+
+    if has_powerline_js:
+        out["statusLine"] = {
+            "type": "command",
+            "command": f"'/usr/bin/node' '{guest_home}/.local/share/agy-profiles/{profile_name}/.agy-powerline/statusline.js'",
+        }
+
+    trusted: list[str] = [f"{guest_home}/.gemini/config"]
+    for _, alias in attached_projects:
+        trusted.append(f"{guest_home}/work/{alias}")
+
+    raw_tw = host_settings.get("trustedWorkspaces")
+    if isinstance(raw_tw, list):
+        for entry in raw_tw:
+            if not isinstance(entry, str) or not entry.strip():
+                continue
+            try:
+                cand = pathlib.Path(entry).resolve()
+            except OSError:
+                continue
+            for host_root, alias in attached_projects:
+                if cand == host_root:
+                    trusted.append(f"{guest_home}/work/{alias}")
+                    break
+                if cand.is_relative_to(host_root):
+                    rel = cand.relative_to(host_root).as_posix()
+                    trusted.append(f"{guest_home}/work/{alias}/{rel}")
+                    break
+    out["trustedWorkspaces"] = list(dict.fromkeys(trusted))
+    return out
+
+
+def build_agy_sync_payload(
+    cfg: dict,
+    dots_dir: pathlib.Path,
+    real_home: pathlib.Path,
+    guest_home: str,
+    *,
+    refresh_auth: bool = False,
+) -> dict:
+    gemini_md_raw = _read_owned_regular_bytes(dots_dir / "config/antigravity/rules/response-style.md", max_bytes=64 * 1024)
+    gemini_md = gemini_md_raw.decode("utf-8") if gemini_md_raw is not None else ""
+
+    manifest_raw = _read_owned_regular_bytes(dots_dir / "config/antigravity/plugin.json", max_bytes=16 * 1024)
+    if manifest_raw is not None:
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    else:
+        manifest = {
+            "name": "dots",
+            "displayName": "Dots",
+            "version": "1.0.0",
+            "description": "MCP servers, subagents, and rules managed by dots.",
+        }
+
+    powerline = load_agy_powerline(dots_dir, real_home)
+    has_powerline_js = powerline["statusline_js_b64"] is not None
+    attached_projects = _load_attached_projects(cfg, real_home)
+
+    agy_cfg = cfg.get("agy") if isinstance(cfg.get("agy"), dict) else {}
+    raw_no_proxy_extra = agy_cfg.get("no_proxy_extra", [])
+    no_proxy_items = [p.strip() for p in AGY_NO_PROXY_BASE.split(",") if p.strip()]
+    if isinstance(raw_no_proxy_extra, list):
+        for item in raw_no_proxy_extra:
+            if isinstance(item, str):
+                tok = item.strip()
+                if tok and tok != "*" and not any(ch.isspace() or ord(ch) < 32 for ch in tok):
+                    no_proxy_items.append(tok)
+    no_proxy = ",".join(dict.fromkeys(no_proxy_items))
+
+    profiles: list[dict] = []
+    seen: set[str] = set()
+    for entry in cfg.get("agy_profiles", []):
+        if not isinstance(entry, dict) or not entry.get("enabled", True):
+            continue
+        name = str(entry.get("name", "")).strip()
+        if not name or name in AGY_RESERVED_PROFILES or not AGY_PROFILE_NAME_RE.fullmatch(name):
+            raise RuntimeError(f"Invalid agy profile name in config: {name!r}")
+        if name in seen:
+            raise RuntimeError(f"Duplicate agy profile name in config: {name!r}")
+        seen.add(name)
+        guest_port = int(entry["guest_port"])
+        if not (1024 <= guest_port <= 65535):
+            raise RuntimeError(f"Invalid guest_port for agy profile {name}: {guest_port}")
+
+        host_prof = real_home / ".local/share/agy-profiles" / name
+        host_settings: dict = {}
+        raw_s = _read_owned_regular_bytes(host_prof / ".gemini/antigravity-cli/settings.json", max_bytes=256 * 1024)
+        if raw_s is not None:
+            try:
+                loaded_s = json.loads(raw_s.decode("utf-8"))
+                if isinstance(loaded_s, dict):
+                    host_settings = loaded_s
+            except (UnicodeDecodeError, ValueError):
+                pass
+
+        plugins_cfg: dict = {"dots": {"enabled": True}, "swarm": {"enabled": True}}
+        raw_c = _read_owned_regular_bytes(host_prof / ".gemini/config/config.json", max_bytes=64 * 1024)
+        if raw_c is not None:
+            try:
+                loaded_c = json.loads(raw_c.decode("utf-8"))
+                if isinstance(loaded_c, dict) and isinstance(loaded_c.get("plugins"), dict):
+                    plugins_cfg = loaded_c["plugins"]
+            except (UnicodeDecodeError, ValueError):
+                pass
+
+        adapted_settings = _adapt_agy_settings_for_guest(
+            host_settings,
+            name,
+            guest_home,
+            real_home,
+            attached_projects,
+            has_powerline_js,
+        )
+        oauth_token = extract_host_agy_auth(real_home, name)
+        profiles.append(
+            {
+                "name": name,
+                "guest_port": guest_port,
+                "settings": adapted_settings,
+                "config": {"plugins": plugins_cfg},
+                "oauth_token": oauth_token,
+            }
+        )
+
+    return {
+        "gemini_md": gemini_md,
+        "plugin_manifest": manifest,
+        "plugin_mcp": build_agy_plugin_mcp(cfg, guest_home),
+        "plugin_rules": collect_agy_rules(dots_dir, real_home),
+        "plugin_agents": collect_agy_agents(dots_dir, real_home),
+        "powerline": powerline,
+        "no_proxy": no_proxy,
+        "refresh_auth": bool(refresh_auth),
+        "profiles": profiles,
+    }
+
+
+GUEST_AGY_PROFILE_VM = r"""#!/usr/bin/env python3
+# anclav-work managed agy-profile-vm
+import fcntl
+import json
+import os
+import pathlib
+import pwd
+import re
+import stat
+import sys
+
+PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+EXCLUDED_HOME_ENTRIES = {
+    ".agy-powerline",
+    ".cache",
+    ".gemini",
+    ".gemini_key",
+    ".Trash",
+    ".bash_history",
+    ".init.lock",
+}
+ISOLATED_RUNTIME_RE = re.compile(r"(antigravity|gemini|agy|jetski)", re.IGNORECASE)
+SCRUB_ENV_PREFIXES = ("ANTIGRAVITY_", "AGY_", "GEMINI_", "JETSKI_")
+SCRUB_ENV_KEYS = {
+    "GOOGLE_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_REGION",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_GENAI_API_VERSION",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_GENAI_USE_ENTERPRISE",
+}
+AGY_SUBCOMMANDS = {
+    "acp", "agent", "agents", "agentview", "changelog", "conversations",
+    "help", "install", "login", "logout", "mcp", "mic-serve", "models",
+    "plugin", "plugins", "remote-control", "server", "update", "usage",
+}
+
+
+def fail(msg: str) -> None:
+    print(f"agy-profile-vm: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def ensure_safe_dir(path: pathlib.Path, mode: int = 0o700) -> None:
+    path.mkdir(mode=mode, exist_ok=True)
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        fail(f"unsafe directory {path}")
+    cur = info.st_mode & 0o777
+    tight = cur & mode
+    if tight != cur:
+        os.chmod(path, tight)
+
+
+def sync_symlinks(src_dir: pathlib.Path, dst_dir: pathlib.Path, skip_fn) -> None:
+    try:
+        src_entries = {e.name: e.path for e in os.scandir(src_dir)}
+    except FileNotFoundError:
+        return
+    prefix = str(src_dir) + os.sep
+    for existing in os.scandir(dst_dir):
+        if not existing.is_symlink():
+            continue
+        target = os.readlink(existing.path)
+        if target.startswith(prefix) and (existing.name not in src_entries or skip_fn(existing.name)):
+            os.unlink(existing.path)
+    for name, src_path in src_entries.items():
+        if skip_fn(name):
+            continue
+        dst = dst_dir / name
+        try:
+            dst.lstat()
+        except FileNotFoundError:
+            os.symlink(src_path, dst)
+
+
+def sync_single_symlink(src: pathlib.Path, dst: pathlib.Path) -> None:
+    if src.exists() or src.is_symlink():
+        try:
+            info = dst.lstat()
+        except FileNotFoundError:
+            os.symlink(src, dst)
+            return
+        if stat.S_ISLNK(info.st_mode) and os.readlink(dst) != str(src):
+            dst.unlink()
+            os.symlink(src, dst)
+    elif dst.is_symlink() and os.readlink(dst) == str(src):
+        dst.unlink()
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        fail("usage: agy-profile-vm <profile> [args...]")
+    profile = sys.argv[1]
+    extra = sys.argv[2:]
+    if not PROFILE_RE.fullmatch(profile):
+        fail(f"invalid profile name: {profile!r}")
+
+    real_home = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True)
+    cfg_path = real_home / ".config/anclav-work/agy-profiles.json"
+    try:
+        cinfo = cfg_path.lstat()
+    except FileNotFoundError:
+        fail(f"missing {cfg_path}; run anclav-work sync-config on host")
+    if stat.S_ISLNK(cinfo.st_mode) or not stat.S_ISREG(cinfo.st_mode) or cinfo.st_uid != os.getuid():
+        fail(f"unsafe config {cfg_path}")
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    ports = cfg.get("profiles", {})
+    if profile not in ports:
+        fail(f"profile {profile!r} is not configured (available: {', '.join(sorted(ports)) or 'none'})")
+    port = int(ports[profile])
+    no_proxy = str(cfg.get("no_proxy") or "127.0.0.1,localhost,::1,[::1],*.local")
+
+    agy_bin = real_home / ".local/bin/agy"
+    try:
+        binfo = agy_bin.lstat()
+    except FileNotFoundError:
+        fail(f"missing {agy_bin}; run anclav-work provision")
+    if (
+        stat.S_ISLNK(binfo.st_mode)
+        or not stat.S_ISREG(binfo.st_mode)
+        or binfo.st_uid != os.getuid()
+        or (binfo.st_mode & 0o022)
+        or not os.access(agy_bin, os.X_OK)
+    ):
+        fail(f"unsafe or non-executable binary {agy_bin}")
+
+    orig_umask = os.umask(0o077)
+    try:
+        profiles_root = real_home / ".local/share/agy-profiles"
+        ensure_safe_dir(real_home / ".local", 0o755)
+        ensure_safe_dir(real_home / ".local/share", 0o755)
+        ensure_safe_dir(profiles_root, 0o700)
+        profile_home = profiles_root / profile
+        ensure_safe_dir(profile_home, 0o700)
+
+        lock_path = profile_home / ".init.lock"
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            linfo = os.fstat(lock_fd)
+            if not stat.S_ISREG(linfo.st_mode) or linfo.st_uid != os.getuid():
+                fail(f"unsafe lock {lock_path}")
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            sync_symlinks(real_home, profile_home, lambda n: n in EXCLUDED_HOME_ENTRIES)
+            prof_cache = profile_home / ".cache"
+            ensure_safe_dir(prof_cache, 0o700)
+            sync_symlinks(real_home / ".cache", prof_cache, lambda n: bool(ISOLATED_RUNTIME_RE.search(n)))
+            prof_gemini = profile_home / ".gemini"
+            ensure_safe_dir(prof_gemini, 0o700)
+            ensure_safe_dir(prof_gemini / "antigravity-cli", 0o700)
+            ensure_safe_dir(prof_gemini / "config", 0o700)
+            sync_single_symlink(real_home / ".gemini/GEMINI.md", prof_gemini / "GEMINI.md")
+            for sub in ("plugins", "skills"):
+                sync_single_symlink(real_home / ".gemini/config" / sub, prof_gemini / "config" / sub)
+        finally:
+            os.close(lock_fd)
+    finally:
+        os.umask(orig_umask)
+
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(SCRUB_ENV_PREFIXES) and k not in SCRUB_ENV_KEYS
+    }
+    env["HOME"] = str(profile_home)
+    env["AGY_PROFILE"] = profile
+    proxy_url = f"socks5h://127.0.0.1:{port}"
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "AG_LS_PROXY"):
+        env[key] = proxy_url
+    env["NO_PROXY"] = no_proxy
+    env["no_proxy"] = no_proxy
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    # Ensure tools, git agent, and podman remain available under profile HOME.
+    agent_sock = real_home / ".ssh/git-agent.sock"
+    if agent_sock.is_socket():
+        env["SSH_AUTH_SOCK"] = str(agent_sock)
+    podman_sock = pathlib.Path(f"/run/user/{os.getuid()}/podman/podman.sock")
+    if podman_sock.is_socket():
+        env["DOCKER_HOST"] = f"unix://{podman_sock}"
+    base_path = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    prefix_dirs = [
+        str(real_home / ".local/bin"),
+        str(real_home / ".cargo/bin"),
+        "/usr/local/go/bin",
+        str(real_home / "go/bin"),
+    ]
+    path_parts = [p for p in [*prefix_dirs, *base_path.split(":")] if p]
+    env["PATH"] = ":".join(dict.fromkeys(path_parts))
+
+    skip_perm_flag = (
+        bool(extra)
+        and (
+            extra[0] in AGY_SUBCOMMANDS
+            or extra[0] in ("--version", "-v", "--help", "-h", "--dangerously-skip-permissions")
+        )
+    )
+    argv = [str(agy_bin), *([] if skip_perm_flag else ["--dangerously-skip-permissions"]), *extra]
+    os.execve(str(agy_bin), argv, env)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+"""
+
+
+GUEST_XCLIP_SHIM = r"""#!/usr/bin/env python3
+# anclav-work managed xclip shim
+# Read-only image clipboard shim for Claude Code inside anclav VM.
+import pathlib, re, socket, sys, time
+
+SOCK = pathlib.Path.home() / ".cache/anclav-work/clipboard-image.sock"
+MAX_PNG_BYTES = 20 * 1024 * 1024
+MAX_TARGETS_BYTES = 1024
+TOTAL_DEADLINE_S = 12.0
+OK_HDR_RE = re.compile(r"^OK ([0-9]{1,9})$")
+
+
+def parse_args(argv):
+    selection = "primary"
+    output = False
+    target = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-o", "-out"):
+            output = True
+        elif a in ("-selection", "-sel"):
+            if i + 1 >= len(argv):
+                return None
+            selection = argv[i + 1]
+            i += 1
+        elif a in ("-t", "-target"):
+            if i + 1 >= len(argv):
+                return None
+            target = argv[i + 1]
+            i += 1
+        elif a in ("-d", "-display"):
+            if i + 1 >= len(argv):
+                return None
+            i += 1
+        else:
+            return None
+        i += 1
+    if not output or selection != "clipboard" or target not in ("TARGETS", "image/png"):
+        return None
+    return target
+
+
+def query(cmd: bytes, max_bytes: int) -> bytes | None:
+    if not SOCK.exists():
+        return None
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    deadline = time.monotonic() + TOTAL_DEADLINE_S
+    try:
+        s.settimeout(TOTAL_DEADLINE_S)
+        s.connect(str(SOCK))
+        s.sendall(cmd + b"\n")
+        hdr = bytearray()
+        saw_nl = False
+        while len(hdr) < 64:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            s.settimeout(left)
+            ch = s.recv(1)
+            if not ch:
+                return None
+            if ch == b"\n":
+                saw_nl = True
+                break
+            hdr.extend(ch)
+        if not saw_nl:
+            return None
+        try:
+            line = hdr.decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        m = OK_HDR_RE.match(line)
+        if not m:
+            return None
+        length = int(m.group(1))
+        if length <= 0 or length > max_bytes:
+            return None
+        out = bytearray()
+        while len(out) < length:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            s.settimeout(left)
+            chunk = s.recv(min(65536, length - len(out)))
+            if not chunk:
+                return None
+            out.extend(chunk)
+        return bytes(out)
+    except (OSError, ValueError):
+        return None
+    finally:
+        s.close()
+
+
+def main() -> int:
+    target = parse_args(sys.argv[1:])
+    if target is None:
+        return 1
+    if target == "TARGETS":
+        data = query(b"TARGETS", MAX_TARGETS_BYTES)
+    else:
+        data = query(b"PNG", MAX_PNG_BYTES)
+    if not data:
+        return 1
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+"""
+
 GUEST_APPLY_PY = r"""
-import base64, io, json, os, pathlib, sys, tarfile, tempfile
+import base64, fcntl, io, json, os, pathlib, re, shutil, stat, sys, tarfile, tempfile
 
 os.umask(0o077)
 payload = json.loads(sys.stdin.read())
 home = pathlib.Path.home()
 
-def atomic_write(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
+def atomic_write_bytes(path: pathlib.Path, content: bytes, mode: int = 0o600) -> None:
     if path.is_symlink():
         raise RuntimeError(f"Refusing symlink target: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".anclav-sync-", dir=str(path.parent))
     tmp = pathlib.Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "wb") as f:
             f.write(content)
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+
+def atomic_write(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
+    atomic_write_bytes(path, content.encode("utf-8"), mode=mode)
 
 def load_json_dict(path: pathlib.Path, *, strict: bool = True) -> dict | None:
     if path.is_symlink():
@@ -507,6 +1765,11 @@ git_dir.mkdir(parents=True, exist_ok=True)
 atomic_write(home / ".gitconfig", payload["gitconfig"], 0o644)
 if payload["git_personal"]:
     atomic_write(git_dir / "personal.inc", payload["git_personal"], 0o644)
+git_ignore_path = git_dir / "ignore"
+if payload.get("git_ignore") is not None:
+    atomic_write(git_ignore_path, payload["git_ignore"], 0o644)
+elif git_ignore_path.exists() and not git_ignore_path.is_symlink():
+    git_ignore_path.unlink(missing_ok=True)
 
 claude_dir = home / ".claude"
 claude_dir.mkdir(mode=0o700, exist_ok=True)
@@ -588,10 +1851,285 @@ if agy_data is not None:
     atomic_write(agy_path, json.dumps(agy_data, indent=2, ensure_ascii=False) + "\n", 0o600)
 
 tar_bytes = base64.b64decode(payload["assets_tar_b64"])
+claude_members = []
+gemini_skill_members = []
 with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tar:
-    tar.extractall(path=claude_dir, filter="data")
+    for m in tar.getmembers():
+        if m.name.startswith(("rules/", "agents/", "skills/")):
+            claude_members.append(m)
+        elif m.name.startswith("gemini_skills/"):
+            rel = m.name[len("gemini_skills/"):]
+            if rel and not rel.startswith("/") and ".." not in pathlib.PurePosixPath(rel).parts:
+                m.name = rel
+                gemini_skill_members.append(m)
+    if claude_members:
+        tar.extractall(path=claude_dir, members=claude_members, filter="data")
+    if gemini_skill_members:
+        gskills_dir = home / ".gemini/config/skills"
+        gskills_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tar.extractall(path=gskills_dir, members=gemini_skill_members, filter="data")
 
-print(f"Synced into {home}: MCPs={sorted(mcp_servers.keys())} (Claude, Codex, OpenCode, Antigravity)")
+agents_dir = home / ".agents"
+agents_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+agents_skills = agents_dir / "skills"
+claude_skills = claude_dir / "skills"
+if claude_skills.is_dir():
+    try:
+        st_as = agents_skills.lstat()
+    except FileNotFoundError:
+        os.symlink(claude_skills, agents_skills)
+    else:
+        if stat.S_ISLNK(st_as.st_mode) and os.readlink(agents_skills) != str(claude_skills):
+            agents_skills.unlink()
+            os.symlink(claude_skills, agents_skills)
+
+local_bin = home / ".local/bin"
+xclip_path = local_bin / "xclip"
+if payload.get("xclip_shim"):
+    local_bin.mkdir(parents=True, exist_ok=True, mode=0o700)
+    atomic_write(xclip_path, payload["xclip_shim"], 0o700)
+elif xclip_path.is_file() and not xclip_path.is_symlink():
+    try:
+        head = xclip_path.read_bytes()[:256]
+    except OSError:
+        head = b""
+    if b"# anclav-work managed xclip shim" in head:
+        xclip_path.unlink(missing_ok=True)
+
+def ensure_safe_dir(path: pathlib.Path, mode: int = 0o700) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=mode)
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise RuntimeError(f"Unsafe directory: {path}")
+    cur = info.st_mode & 0o777
+    tight = cur & mode
+    if tight != cur:
+        os.chmod(path, tight)
+
+def sync_dir_symlinks(src_dir: pathlib.Path, dst_dir: pathlib.Path, skip_fn) -> None:
+    try:
+        src_entries = {e.name: e.path for e in os.scandir(src_dir)}
+    except FileNotFoundError:
+        return
+    prefix = str(src_dir) + os.sep
+    for existing in os.scandir(dst_dir):
+        if not existing.is_symlink():
+            continue
+        target = os.readlink(existing.path)
+        if target.startswith(prefix) and (existing.name not in src_entries or skip_fn(existing.name)):
+            os.unlink(existing.path)
+    for name, src_path in src_entries.items():
+        if skip_fn(name):
+            continue
+        dst = dst_dir / name
+        try:
+            dst.lstat()
+        except FileNotFoundError:
+            os.symlink(src_path, dst)
+
+def sync_one_symlink(src: pathlib.Path, dst: pathlib.Path) -> None:
+    if src.exists() or src.is_symlink():
+        try:
+            info = dst.lstat()
+        except FileNotFoundError:
+            os.symlink(src, dst)
+            return
+        if stat.S_ISLNK(info.st_mode) and os.readlink(dst) != str(src):
+            dst.unlink()
+            os.symlink(src, dst)
+    elif dst.is_symlink() and os.readlink(dst) == str(src):
+        dst.unlink()
+
+agy_payload = payload.get("agy")
+agy_summary = ""
+if isinstance(agy_payload, dict):
+    gemini_dir = home / ".gemini"
+    gemini_cfg_dir = gemini_dir / "config"
+    gemini_plugins_dir = gemini_cfg_dir / "plugins"
+    ensure_safe_dir(gemini_dir, 0o700)
+    ensure_safe_dir(gemini_cfg_dir, 0o700)
+    ensure_safe_dir(gemini_plugins_dir, 0o700)
+    ensure_safe_dir(gemini_cfg_dir / "skills", 0o700)
+
+    if agy_payload.get("gemini_md"):
+        atomic_write(gemini_dir / "GEMINI.md", agy_payload["gemini_md"], 0o600)
+
+    manifest = agy_payload.get("plugin_manifest") or {}
+    plugin_name = manifest.get("name") or "dots"
+    if not isinstance(plugin_name, str) or "/" in plugin_name or plugin_name in ("", ".", ".."):
+        raise RuntimeError(f"Invalid agy plugin name: {plugin_name!r}")
+    target_plugin = gemini_plugins_dir / plugin_name
+    if target_plugin.is_symlink():
+        raise RuntimeError(f"Refusing symlink plugin directory: {target_plugin}")
+    stage = pathlib.Path(tempfile.mkdtemp(prefix=f".{plugin_name}.stage.", dir=str(gemini_plugins_dir)))
+    backup = None
+    try:
+        os.chmod(stage, 0o700)
+        atomic_write(stage / "plugin.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", 0o600)
+        atomic_write(stage / "mcp_config.json", json.dumps(agy_payload["plugin_mcp"], indent=2, ensure_ascii=False) + "\n", 0o600)
+        if agy_payload.get("plugin_rules"):
+            (stage / "rules").mkdir(mode=0o700)
+            atomic_write(stage / "rules/AGENTS.md", agy_payload["plugin_rules"], 0o600)
+        agents_map = agy_payload.get("plugin_agents") or {}
+        if agents_map:
+            (stage / "agents").mkdir(mode=0o700)
+            for aname, acontent in agents_map.items():
+                if "/" in aname or aname in (".", ".."):
+                    continue
+                atomic_write(stage / "agents" / aname, acontent, 0o600)
+        if target_plugin.exists():
+            backup = pathlib.Path(tempfile.mkdtemp(prefix=f".{plugin_name}.bak.", dir=str(gemini_plugins_dir)))
+            backup.rmdir()
+            target_plugin.rename(backup)
+        try:
+            stage.rename(target_plugin)
+        except BaseException:
+            if backup is not None and backup.exists() and not target_plugin.exists():
+                backup.rename(target_plugin)
+            raise
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+    pl = agy_payload.get("powerline") or {}
+    pl_dir = home / ".agy-powerline"
+    ensure_safe_dir(pl_dir, 0o700)
+    if pl.get("config_json"):
+        atomic_write(pl_dir / "statusline.config.json", pl["config_json"], 0o600)
+    if pl.get("statusline_js_b64"):
+        atomic_write_bytes(pl_dir / "statusline.js", base64.b64decode(pl["statusline_js_b64"]), 0o700)
+    if pl.get("install_json"):
+        atomic_write(pl_dir / "install.json", pl["install_json"], 0o600)
+
+    profiles_list = agy_payload.get("profiles") or []
+    refresh_auth = bool(agy_payload.get("refresh_auth"))
+    excluded_home = {".agy-powerline", ".cache", ".gemini", ".gemini_key", ".Trash", ".bash_history", ".init.lock"}
+    iso_re = re.compile(r"(antigravity|gemini|agy|jetski)", re.IGNORECASE)
+    profiles_root = home / ".local/share/agy-profiles"
+    ensure_safe_dir(home / ".local", 0o755)
+    ensure_safe_dir(home / ".local/share", 0o755)
+    ensure_safe_dir(profiles_root, 0o700)
+
+    port_map = {}
+    auth_seeded = 0
+    auth_kept = 0
+    for prof in profiles_list:
+        pname = prof["name"]
+        port_map[pname] = int(prof["guest_port"])
+        p_home = profiles_root / pname
+        ensure_safe_dir(p_home, 0o700)
+        lock_path = p_home / ".init.lock"
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            linfo = os.fstat(lock_fd)
+            if not stat.S_ISREG(linfo.st_mode) or linfo.st_uid != os.getuid():
+                raise RuntimeError(f"Unsafe profile lock: {lock_path}")
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+            sync_dir_symlinks(home, p_home, lambda n: n in excluded_home)
+            p_cache = p_home / ".cache"
+            ensure_safe_dir(p_cache, 0o700)
+            sync_dir_symlinks(home / ".cache", p_cache, lambda n: bool(iso_re.search(n)))
+
+            p_pl = p_home / ".agy-powerline"
+            ensure_safe_dir(p_pl, 0o700)
+            if (pl_dir / "statusline.js").is_file():
+                atomic_write_bytes(p_pl / "statusline.js", (pl_dir / "statusline.js").read_bytes(), 0o700)
+            if (pl_dir / "install.json").is_file():
+                atomic_write_bytes(p_pl / "install.json", (pl_dir / "install.json").read_bytes(), 0o600)
+            sync_one_symlink(pl_dir / "statusline.config.json", p_pl / "statusline.config.json")
+
+            p_gemini = p_home / ".gemini"
+            p_cli = p_gemini / "antigravity-cli"
+            p_cfg = p_gemini / "config"
+            ensure_safe_dir(p_gemini, 0o700)
+            ensure_safe_dir(p_cli, 0o700)
+            ensure_safe_dir(p_cfg, 0o700)
+            sync_one_symlink(gemini_dir / "GEMINI.md", p_gemini / "GEMINI.md")
+            sync_one_symlink(gemini_cfg_dir / "plugins", p_cfg / "plugins")
+            sync_one_symlink(gemini_cfg_dir / "skills", p_cfg / "skills")
+
+            cfg_json_path = p_cfg / "config.json"
+            if not cfg_json_path.exists():
+                atomic_write(cfg_json_path, json.dumps(prof["config"], indent=2, ensure_ascii=False) + "\n", 0o600)
+
+            s_path = p_cli / "settings.json"
+            seed_s = prof["settings"]
+            if not s_path.exists():
+                atomic_write(s_path, json.dumps(seed_s, indent=2, ensure_ascii=False) + "\n", 0o600)
+            else:
+                cur_s = load_json_dict(s_path, strict=False)
+                if isinstance(cur_s, dict):
+                    changed = False
+                    # Merge newly attached VM workspaces without clobbering user's runtime settings.
+                    seed_tw = seed_s.get("trustedWorkspaces")
+                    if isinstance(seed_tw, list):
+                        cur_tw = cur_s.get("trustedWorkspaces") if isinstance(cur_s.get("trustedWorkspaces"), list) else []
+                        merged_tw = list(dict.fromkeys([*cur_tw, *seed_tw]))
+                        if merged_tw != cur_tw:
+                            cur_s["trustedWorkspaces"] = merged_tw
+                            changed = True
+                    # Repair statusLine if it still points to macOS Homebrew or if powerline was newly synced.
+                    seed_sl = seed_s.get("statusLine")
+                    cur_sl = cur_s.get("statusLine")
+                    if isinstance(seed_sl, dict):
+                        cur_cmd = cur_sl.get("command") if isinstance(cur_sl, dict) else ""
+                        if not cur_sl or (isinstance(cur_cmd, str) and "/opt/homebrew/" in cur_cmd):
+                            cur_s["statusLine"] = seed_sl
+                            changed = True
+                    if changed:
+                        atomic_write(s_path, json.dumps(cur_s, indent=2, ensure_ascii=False) + "\n", 0o600)
+
+            tok_path = p_cli / "antigravity-oauth-token"
+            tok_data = prof.get("oauth_token")
+            if isinstance(tok_data, str) and tok_data.strip():
+                if refresh_auth or not tok_path.exists():
+                    atomic_write(tok_path, tok_data, 0o600)
+                    auth_seeded += 1
+                else:
+                    auth_kept += 1
+        finally:
+            os.close(lock_fd)
+
+    aw_cfg_dir = home / ".config/anclav-work"
+    ensure_safe_dir(aw_cfg_dir, 0o700)
+    atomic_write(
+        aw_cfg_dir / "agy-profiles.json",
+        json.dumps({"profiles": port_map, "no_proxy": agy_payload.get("no_proxy", "")}, indent=2) + "\n",
+        0o600,
+    )
+
+    local_bin.mkdir(parents=True, exist_ok=True, mode=0o700)
+    launcher_path = local_bin / "agy-profile-vm"
+    if port_map and payload.get("agy_profile_vm_script"):
+        atomic_write(launcher_path, payload["agy_profile_vm_script"], 0o700)
+    elif launcher_path.is_file() and not launcher_path.is_symlink():
+        if b"# anclav-work managed agy-profile-vm" in launcher_path.read_bytes()[:256]:
+            launcher_path.unlink(missing_ok=True)
+
+    # Install/prune managed per-profile wrappers inside guest ~/.local/bin/<profile>.
+    for existing_bin in sorted(local_bin.iterdir()):
+        if existing_bin.is_file() and not existing_bin.is_symlink() and existing_bin.name not in port_map:
+            try:
+                head = existing_bin.read_bytes()[:256]
+            except OSError:
+                continue
+            if b"# anclav-work managed agy-profile-wrapper" in head:
+                existing_bin.unlink(missing_ok=True)
+    for pname in sorted(port_map):
+        wrapper = (
+            "#!/bin/sh\n"
+            "# anclav-work managed agy-profile-wrapper\n"
+            f'exec "$HOME/.local/bin/agy-profile-vm" {pname} "$@"\n'
+        )
+        atomic_write(local_bin / pname, wrapper, 0o700)
+
+    if port_map:
+        agy_summary = f"; agy_profiles={sorted(port_map)} (auth_seeded={auth_seeded}, auth_kept={auth_kept})"
+
+print(f"Synced into {home}: MCPs={sorted(mcp_servers.keys())} (Claude, Codex, OpenCode, Antigravity){agy_summary}")
 """
 
 
@@ -609,11 +2147,18 @@ def sync_into_guest(
     guest_user: str,
     *,
     env: dict[str, str] | None = None,
+    refresh_agy_auth: bool = False,
 ) -> None:
     real_home = pathlib.Path(cfg["real_home"])
     dots_dir = _expand(real_home, cfg.get("dots_dir") or "~/dots")
     upstream_sock = str(_expand(real_home, cfg["ssh_agent"]["upstream_sock"]))
     guest_home = f"/home/{guest_user}"
+
+    tunnel_port_map: dict[tuple[str, int], int] | None = None
+    if _tunnel_ssh_hosts_enabled(cfg):
+        _, endpoints = _parse_local_ssh_confs(dots_dir)
+        used, corp_ep = _reserved_guest_ports(cfg)
+        tunnel_port_map = _assign_ssh_tunnel_ports(endpoints, used, corp_endpoint=corp_ep)
 
     ssh_bundle = collect_ssh_public_bundle(
         real_home,
@@ -621,6 +2166,7 @@ def sync_into_guest(
         upstream_sock,
         bool(cfg["ssh_agent"].get("sync_ssh_hosts")),
         list(cfg["git"].get("ssh_key_names", [])),
+        tunnel_port_map=tunnel_port_map,
     )
     ssh_config = build_guest_ssh_config(cfg, ssh_bundle["key_name_to_pub"])
     corp_host = (cfg["git"].get("corp_ssh_host") or "").strip()
@@ -628,10 +2174,12 @@ def sync_into_guest(
     corp_kh = corp_known_host_key(corp_host, corp_remote_port) if corp_host else ""
     kh_targets = [h for h in [corp_kh, "github.com", *ssh_bundle["hostnames"]] if h]
     known_hosts = extract_known_hosts(real_home / ".ssh/known_hosts", kh_targets)
-    gitconfig, git_personal = build_guest_gitconfig(cfg, real_home)
+    git_ignore = load_global_gitignore(dots_dir, real_home)
+    gitconfig, git_personal = build_guest_gitconfig(cfg, real_home, has_global_ignore=git_ignore is not None)
     claude_settings = load_claude_settings(dots_dir)
     guest_mcps = build_guest_mcps(cfg, guest_home)
     disabled_mcps = [e["name"] for e in cfg.get("mcps", []) if not e.get("enabled", True)]
+    agy_payload = build_agy_sync_payload(cfg, dots_dir, real_home, guest_home, refresh_auth=refresh_agy_auth)
 
     tar_b64 = base64.b64encode(make_assets_tar(dots_dir, real_home)).decode("ascii")
     payload = {
@@ -641,10 +2189,14 @@ def sync_into_guest(
         "known_hosts": known_hosts,
         "gitconfig": gitconfig,
         "git_personal": git_personal,
+        "git_ignore": git_ignore,
         "claude_settings": claude_settings,
         "guest_mcps": guest_mcps,
         "disabled_mcps": disabled_mcps,
         "assets_tar_b64": tar_b64,
+        "xclip_shim": GUEST_XCLIP_SHIM if cfg.get("clipboard_image_bridge", True) else None,
+        "agy": agy_payload,
+        "agy_profile_vm_script": GUEST_AGY_PROFILE_VM,
     }
 
     r = subprocess.run(

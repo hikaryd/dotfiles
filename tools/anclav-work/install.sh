@@ -26,12 +26,12 @@ mkdir -p -m 700 "$DATA_DIR/bin" "$DATA_DIR/src" "$DATA_DIR/run" "$CFG_DIR"
 mkdir -p "$BIN_DIR"
 chmod 700 "$DATA_DIR" "$DATA_DIR/run" "$CFG_DIR"
 
-for f in anclav-work aclaude ashell abrowser; do
+for f in anclav-work aclaude ashell abrowser agy1 agy2; do
   install -m 700 "$SOURCE_DIR/bin/$f" "$DATA_DIR/bin/$f"
   ln -sfn "$DATA_DIR/bin/$f" "$BIN_DIR/$f"
 done
 
-for f in ssh_agent_filter.py mcp_host_bridge.py sync_guest_config.py guest_provision.sh; do
+for f in ssh_agent_filter.py mcp_host_bridge.py clipboard_image_bridge.py agy_proxy_bridge.py git_index_sync.py sync_guest_config.py session_import.py guest_provision.sh; do
   install -m 700 "$SOURCE_DIR/src/$f" "$DATA_DIR/src/$f"
 done
 
@@ -52,4 +52,4 @@ if [[ "$NEED_VENV" == 1 ]]; then
   HOME="$REAL_HOME" uv pip install --compile-bytecode --python "$VENV_PY" "mcp>=2.0" "httpx>=0.27" "starlette>=0.40" "uvicorn>=0.30" >/dev/null
 fi
 
-printf 'anclav-work установлен в %s (команды: aclaude, ashell, abrowser, anclav-work).\n' "$DATA_DIR"
+printf 'anclav-work установлен в %s (команды: aclaude, agy1, agy2, ashell, abrowser, anclav-work).\n' "$DATA_DIR"

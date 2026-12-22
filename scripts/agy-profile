@@ -13,7 +13,8 @@ import tempfile
 import urllib.parse
 
 PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
-RESERVED_PROFILES = {"agy", "agy-profile", "agy-copy-auth"}
+RESERVED_PROFILES = {"agy", "agy-profile", "agy-copy-auth", "lagy1", "lagy2"}
+LOCAL_ALIAS_MAP = {"lagy1": "agy1", "lagy2": "agy2"}
 KEYCHAIN_SERVICE = "gemini"
 KEYCHAIN_ACCOUNT = "antigravity"
 SECURITY_INTERACTIVE_MAX_LINE = 4094
@@ -69,7 +70,7 @@ def resolve_profile_and_args():
             fail("Использование: agy-profile <профиль> [аргументы agy...]")
         profile, args = args[0], args[1:]
     else:
-        profile = invoked
+        profile = LOCAL_ALIAS_MAP.get(invoked, invoked)
     if profile in RESERVED_PROFILES or not PROFILE_RE.fullmatch(profile):
         fail(f"agy-profile: недопустимое имя профиля: {profile!r}")
     return profile, args

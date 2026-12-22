@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
+exec "$DIR/anclav-work" agy --default-dir . agy1 "$@"
