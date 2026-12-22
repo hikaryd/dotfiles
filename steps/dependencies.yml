@@ -22,23 +22,21 @@
       stdout: true
       stderr: true
     - command: |
-        if ! command -v rustup >/dev/null 2>&1; then
-          echo "Установка Rust nightly..."
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain nightly --profile default --component rust-analyzer --component rust-src
-          echo "Rust установлен"
-        else
-          echo "rustup уже есть, включаю nightly"
-          rustup default nightly
-          rustup component add rust-analyzer rust-src
+        set -eo pipefail
+        # Homebrew rustup не кладёт cargo в PATH, поэтому нужен именно ~/.cargo/bin.
+        rustup="$HOME/.cargo/bin/rustup"
+        if [[ ! -x "$rustup" ]]; then
+          echo "Установка rustup..."
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
         fi
-      description: Rust nightly
+        "$rustup" toolchain install stable --no-self-update --profile default --component rust-analyzer,rust-src
+        "$rustup" default stable
+      description: Rust stable
       stdout: true
       stderr: true
     - command: |
-        if ! command -v cargo >/dev/null 2>&1 && [[ -f "$HOME/.cargo/env" ]]; then
-          source "$HOME/.cargo/env"
-        fi
-        if ! command -v cargo >/dev/null 2>&1; then
+        export PATH="$HOME/.cargo/bin:$PATH"
+        if [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
           echo "cargo недоступен после установки Rust, xtop не поставить" >&2
           exit 1
         fi
@@ -47,10 +45,8 @@
       stdout: true
       stderr: true
     - command: |
-        if ! command -v cargo >/dev/null 2>&1 && [[ -f "$HOME/.cargo/env" ]]; then
-          source "$HOME/.cargo/env"
-        fi
-        if ! command -v cargo >/dev/null 2>&1; then
+        export PATH="$HOME/.cargo/bin:$PATH"
+        if [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
           echo "cargo недоступен после установки Rust, cargo-sweep не поставить" >&2
           exit 1
         fi

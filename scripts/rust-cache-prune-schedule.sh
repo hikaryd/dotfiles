@@ -26,6 +26,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 LABEL = "local.dots.rust-cache-prune"
@@ -103,11 +104,11 @@ def check_log_file(state_fd, log_path):
         os.close(fd)
 
 
-def verify_existing_plist(agents_fd, job):
+def inspect_existing_plist(agents_fd, job):
     try:
         fd = os.open(PLIST_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=agents_fd)
     except FileNotFoundError:
-        return False
+        return "missing"
     except OSError as exc:
         raise SystemExit(f"rust-cache-prune: unsafe LaunchAgent file: {exc.strerror}") from None
     try:
@@ -119,16 +120,26 @@ def verify_existing_plist(agents_fd, job):
                 loaded = plistlib.load(stream)
             except Exception:
                 raise SystemExit("rust-cache-prune: refusing to replace invalid LaunchAgent") from None
-        if loaded != job:
-            raise SystemExit("rust-cache-prune: refusing to replace different LaunchAgent")
-        if stat.S_IMODE(info.st_mode) != 0o644:
-            os.fchmod(fd, 0o644)
-        return True
+        if loaded == job:
+            if stat.S_IMODE(info.st_mode) != 0o644:
+                os.fchmod(fd, 0o644)
+            return "unchanged"
+        managed_keys = set(job.keys()) | {"StartCalendarInterval", "StartInterval"}
+        if (
+            isinstance(loaded, dict)
+            and loaded.get("Label") == LABEL
+            and loaded.get("ProgramArguments") == job["ProgramArguments"]
+            and loaded.get("StandardOutPath") == job["StandardOutPath"]
+            and loaded.get("StandardErrorPath") == job["StandardErrorPath"]
+            and set(loaded.keys()) <= managed_keys
+        ):
+            return "replace"
+        raise SystemExit("rust-cache-prune: refusing to replace different LaunchAgent")
     finally:
         os.close(fd)
 
 
-def write_plist_atomic(agents_fd, job):
+def write_plist_atomic(agents_fd, job, *, replace=False):
     payload = plistlib.dumps(job)
     tmp_name = f".{PLIST_NAME}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
     fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=agents_fd)
@@ -144,11 +155,17 @@ def write_plist_atomic(agents_fd, job):
             os.fchmod(fd, 0o644)
         finally:
             os.close(fd)
-        try:
-            os.link(tmp_name, PLIST_NAME, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
-        except FileExistsError:
-            if not verify_existing_plist(agents_fd, job):
-                raise SystemExit("rust-cache-prune: LaunchAgent disappeared during install") from None
+        if replace:
+            os.replace(tmp_name, PLIST_NAME, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
+        else:
+            try:
+                os.link(tmp_name, PLIST_NAME, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
+            except FileExistsError:
+                state = inspect_existing_plist(agents_fd, job)
+                if state == "replace":
+                    os.replace(tmp_name, PLIST_NAME, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
+                elif state != "unchanged":
+                    raise SystemExit("rust-cache-prune: LaunchAgent disappeared during install") from None
     finally:
         try:
             os.unlink(tmp_name, dir_fd=agents_fd)
@@ -251,6 +268,31 @@ def build_app_if_needed(apps_dir, app_path, real_env):
         raise
 
 
+def is_loaded(domain):
+    return subprocess.run(
+        ["/bin/launchctl", "print", f"{domain}/{LABEL}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
+def bootout_and_wait(domain):
+    if not is_loaded(domain):
+        return
+    res = subprocess.run(
+        ["/bin/launchctl", "bootout", f"{domain}/{LABEL}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    deadline = time.monotonic() + 15.0
+    while is_loaded(domain) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if is_loaded(domain):
+        detail = res.stdout.strip() or f"exit {res.returncode}"
+        raise SystemExit(f"rust-cache-prune: failed to unload existing LaunchAgent ({detail})")
+
+
 # Always resolve real login home from passwd so isolated-HOME wrappers (e.g. agy-profile) cannot pollute profile dirs.
 home = Path(pwd.getpwuid(UID).pw_dir)
 if not home.is_absolute():
@@ -281,7 +323,7 @@ try:
         job = {
             "Label": LABEL,
             "ProgramArguments": [str(app_path / "Contents/MacOS/RustCachePrune")],
-            "StartCalendarInterval": {"Weekday": 0, "Hour": 4, "Minute": 30},
+            "StartCalendarInterval": {"Minute": 15},
             "LimitLoadToSessionType": "Aqua",
             "ProcessType": "Background",
             "LowPriorityIO": True,
@@ -289,8 +331,13 @@ try:
             "StandardErrorPath": str(log_path),
         }
 
-        if not verify_existing_plist(agents_fd, job):
-            write_plist_atomic(agents_fd, job)
+        plist_state = inspect_existing_plist(agents_fd, job)
+        plist_updated = plist_state != "unchanged"
+        # Unload existing job before replacing the plist on disk so a failed bootout remains retry-idempotent.
+        if rebuilt or plist_updated:
+            bootout_and_wait(domain)
+        if plist_updated:
+            write_plist_atomic(agents_fd, job, replace=plist_state == "replace")
     finally:
         os.close(agents_fd)
 finally:
@@ -298,24 +345,8 @@ finally:
 
 agent_path = str(home / "Library/LaunchAgents" / PLIST_NAME)
 
-
-def is_loaded():
-    return subprocess.run(
-        ["/bin/launchctl", "print", f"{domain}/{LABEL}"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ).returncode == 0
-
-
-if rebuilt and is_loaded():
-    subprocess.run(
-        ["/bin/launchctl", "bootout", f"{domain}/{LABEL}"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-if not is_loaded():
+if not is_loaded(domain):
     res = subprocess.run(["/bin/launchctl", "bootstrap", domain, agent_path])
-    if res.returncode != 0 and not is_loaded():
-        raise SystemExit(res.returncode)
+    if res.returncode != 0 or not is_loaded(domain):
+        raise SystemExit(res.returncode or 1)
 PY

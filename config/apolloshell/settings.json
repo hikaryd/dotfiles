@@ -130,12 +130,9 @@
   "theme": {
     "name": "VesperGlass"
   },
-  "toasts": {
-    "position": "topCenter"
-  },
   "updates": {
-    "checkAutomatically": false,
-    "installAutomatically": false
+    "checkAutomatically": true,
+    "installAutomatically": true
   },
   "version": 1
 }

@@ -24,7 +24,7 @@
 - shell:
     - description: "Tinycast на Option+A"
       command: build/bin/dots-tools setup tinycast-hotkey
-    - description: "ApolloShell в ~/Applications + автозапуск"
+    - description: "ApolloShell: релиз, кнопка строки меню и автозапуск"
       command: scripts/apolloshell-install.sh
       stdout: true
       stderr: true
@@ -50,7 +50,7 @@
       command: bash scripts/uv-cache-prune-schedule.sh
       stdout: true
       stderr: true
-    - description: "Еженедельная очистка кэша Rust (cargo-sweep)"
+    - description: "Ежечасная очистка кэша Rust"
       command: bash scripts/rust-cache-prune-schedule.sh
       stdout: true
       stderr: true

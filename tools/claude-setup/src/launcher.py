@@ -258,7 +258,8 @@ def environment(url, port, *, host_access=False):
     if host_access:
         # Preserve existing Claude state while exposing the real home to its tools.
         env["HOME"] = str(REAL_HOME)
-        env["PATH"] = os.pathsep.join([str(ROOT / "host-bin"), str(REAL_HOME / ".local/bin"), env["PATH"]])
+        env["PATH"] = os.pathsep.join([str(ROOT / "host-bin"), str(REAL_HOME / ".local/bin"),
+                                       str(REAL_HOME / ".cargo/bin"), env["PATH"]])
         env["BASH_ENV"] = str(ROOT / "bash-env.sh")
         env["GIT_SSH_COMMAND"] = shlex.quote(str(ROOT / "host-bin/ssh"))
         if os.environ.get("SSH_AUTH_SOCK"):

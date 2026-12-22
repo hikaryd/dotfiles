@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Закрывает ApolloShell на N секунд (по умолчанию 60), чтобы открыть системную строку меню, и возвращает его.
+set -euo pipefail
+
+SECONDS_HIDDEN="${1:-60}"
+[[ "$SECONDS_HIDDEN" =~ ^[1-9][0-9]*$ ]] || { echo "apollo-peek: нужно целое число секунд" >&2; exit 2; }
+
+USER_ID="$(id -u)"
+AGENT="gui/$USER_ID/local.dots.apolloshell"
+
+running() { pgrep -x -U "$USER_ID" ApolloShell >/dev/null; }
+
+pid="$(pgrep -o -x -U "$USER_ID" ApolloShell)" || { echo "apollo-peek: ApolloShell не запущен" >&2; exit 0; }
+exe="$(ps -o comm= -p "$pid")"
+app="${exe%/Contents/MacOS/*}"
+
+restore() {
+    running && return 0
+    launchctl kickstart "$AGENT" 2>/dev/null || open -g "$app"
+}
+trap restore EXIT
+trap 'exit 1' HUP INT TERM
+
+# Выход может ждать пароля администратора (Keep Awake); уйдём раньше — бар уже никто не вернёт.
+kill -TERM "$pid"
+for ((i = 0; i < 1800; i++)); do
+    running || break
+    sleep 0.1
+done
+if running; then
+    echo "apollo-peek: ApolloShell не закрылся" >&2
+    exit 1
+fi
+
+# В фоне, чтобы TERM сразу вернул бар, а не ждал конца sleep.
+sleep "$SECONDS_HIDDEN" &
+wait $!
