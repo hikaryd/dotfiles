@@ -18,7 +18,7 @@ stack_offset = 0.0
 default_orientation = "horizontal"
 
 [settings.layout.gaps.outer]
-top = 32
+top = 38
 left = 0
 bottom = 0
 right = 0

@@ -1,7 +1,7 @@
 {
   "appearance": {
     "animations": true,
-    "barWidth": 32,
+    "barWidth": 38,
     "glass": true,
     "mode": "theme"
   },
@@ -22,10 +22,19 @@
         "kind": "dashboardButton"
       },
       {
-        "id": "workspaces",
-        "kind": "workspaces",
+        "id": "clock",
+        "kind": "clock",
         "options": {
-          "style": "numbers"
+          "showDate": true,
+          "showIcon": true,
+          "twelveHour": false
+        }
+      },
+      {
+        "id": "weather",
+        "kind": "weather",
+        "options": {
+          "showTemperature": true
         }
       },
       {
@@ -37,26 +46,10 @@
         "kind": "spacer"
       },
       {
-        "id": "weather",
-        "kind": "weather",
-        "options": {
-          "showTemperature": true
-        }
-      },
-      {
         "id": "cpu",
         "kind": "cpu",
         "options": {
           "style": "ring"
-        }
-      },
-      {
-        "id": "clock",
-        "kind": "clock",
-        "options": {
-          "showDate": true,
-          "showIcon": true,
-          "twelveHour": false
         }
       },
       {
