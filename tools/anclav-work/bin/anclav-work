@@ -161,10 +161,13 @@ def ssh_base_cmd(cfg: dict, *, tty: bool = False, extra_opts: list[str] | None =
     return cmd, guest_user
 
 
-def run_anclav(cfg: dict, *args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
+def run_anclav(
+    cfg: dict, *args: str, check: bool = True, capture: bool = False, stdin: int | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [cfg["anclav_bin"], *args],
         env=anclav_env(cfg),
+        stdin=stdin,
         check=check,
         capture_output=capture,
         text=True,
@@ -273,7 +276,8 @@ def spawn_daemon(cmd: list[str], pid_file: pathlib.Path, log_file: pathlib.Path,
 
 def vm_running(cfg: dict) -> bool:
     try:
-        r = run_anclav(cfg, "list", check=False, capture=True)
+        # stdin здесь и до запуска агента не наследуем: чат по ACP шлёт в него первый запрос сразу.
+        r = run_anclav(cfg, "list", check=False, capture=True, stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         return False
     for line in r.stdout.splitlines():
@@ -286,7 +290,7 @@ def vm_running(cfg: dict) -> bool:
 def ensure_vm_started(cfg: dict) -> None:
     if not vm_running(cfg):
         print(f"Starting anclav profile '{cfg['profile']}'...")
-        run_anclav(cfg, "start", cfg["profile"])
+        run_anclav(cfg, "start", cfg["profile"], stdin=subprocess.DEVNULL)
 
 
 def _script_digest(name: str) -> str:
@@ -734,6 +738,7 @@ def ensure_tunnels(cfg: dict) -> None:
             r = subprocess.run(
                 [*base_cmd, " && ".join(checks)],
                 env=anclav_env(cfg),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -1963,7 +1968,7 @@ def _attach_project(cfg: dict, real: pathlib.Path, alias: str) -> None:
     args = ["project", "add", cfg["profile"], str(real), f"--as={alias}"]
     for pat in cfg.get("project_ignores", []):
         args.extend(["--ignore", pat])
-    run_anclav(cfg, *args)
+    run_anclav(cfg, *args, stdin=subprocess.DEVNULL)
 
 
 def _wait_attached_and_init_git(cfg: dict, alias: str, host_root: pathlib.Path) -> None:
@@ -1973,6 +1978,7 @@ def _wait_attached_and_init_git(cfg: dict, alias: str, host_root: pathlib.Path) 
         r = subprocess.run(
             [*base_cmd, f"test -d $HOME/work/{shlex.quote(alias)}"],
             env=anclav_env(cfg),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=10,
@@ -2275,12 +2281,255 @@ def cmd_status(cfg: dict) -> None:
         print(r.stdout.strip())
 
 
+_MACHO_MAGICS = (
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf",
+    b"\xbf\xba\xfe\xca",
+)
+
+
+def _is_macho_file(path: pathlib.Path) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) in _MACHO_MAGICS
+    except OSError:
+        return False
+
+
+def cmd_check_host(cfg: dict) -> int:
+    real_home = pathlib.Path(cfg["real_home"]).resolve()
+    dots_dir = pathlib.Path(cfg["dots_dir"]).resolve()
+    aclaude_path = real_home / ".local/share/anclav-work/bin/aclaude"
+    dots_zsh_path = dots_dir / "scripts/dots-zsh"
+    zsh_bridge_dir = (real_home / ".cache/dots/zsh-bridge/bin").resolve()
+    issues: list[str] = []
+
+    try:
+        aclaude_target = aclaude_path.resolve(strict=True)
+    except OSError:
+        aclaude_target = None
+        issues.append(f"missing VM launcher: {aclaude_path}")
+    else:
+        if not aclaude_target.is_file() or not os.access(aclaude_target, os.X_OK) or _is_macho_file(aclaude_target):
+            issues.append(f"unsafe VM launcher (expected executable script): {aclaude_target}")
+            aclaude_target = None
+
+    try:
+        dots_zsh_target = dots_zsh_path.resolve(strict=True)
+        if not dots_zsh_target.is_file() or _is_macho_file(dots_zsh_target):
+            dots_zsh_target = None
+    except OSError:
+        dots_zsh_target = None
+
+    local_claude = real_home / ".local/bin/claude"
+    if not os.path.lexists(local_claude):
+        issues.append(f"missing claude wrapper symlink: {local_claude}")
+    elif aclaude_target is not None:
+        try:
+            if local_claude.resolve(strict=True) != aclaude_target:
+                issues.append(f"{local_claude} does not point to {aclaude_target}")
+        except OSError:
+            issues.append(f"broken symlink: {local_claude}")
+
+    bin_dirs: list[pathlib.Path] = []
+    for raw in os.environ.get("PATH", "").split(os.pathsep):
+        if raw:
+            bin_dirs.append(pathlib.Path(raw))
+    bin_dirs.extend([
+        real_home / ".local/bin",
+        real_home / "bin",
+        real_home / ".bun/bin",
+        real_home / ".cargo/bin",
+        real_home / ".npm-global/bin",
+        real_home / ".volta/bin",
+        real_home / ".cache/dots/zsh-bridge/bin",
+        real_home / "Applications/Claude Code URL Handler.app/Contents/MacOS",
+        pathlib.Path("/opt/homebrew/bin"),
+        pathlib.Path("/opt/homebrew/sbin"),
+        pathlib.Path("/usr/local/bin"),
+    ])
+    agy_profiles_dir = real_home / ".local/share/agy-profiles"
+    if agy_profiles_dir.is_dir():
+        for prof_dir in sorted(agy_profiles_dir.iterdir()):
+            if prof_dir.is_dir():
+                bin_dirs.append(prof_dir / ".local/bin")
+    for pattern in (
+        ".nvm/versions/node/*/bin",
+        ".fnm/node-versions/*/installation/bin",
+        ".local/share/mise/installs/*/*/bin",
+    ):
+        for match in real_home.glob(pattern):
+            if match.is_dir():
+                bin_dirs.append(match)
+
+    seen_dirs: set[str] = set()
+    for d in bin_dirs:
+        key = str(d)
+        if key in seen_dirs:
+            continue
+        seen_dirs.add(key)
+        try:
+            d_resolved = d.resolve(strict=True)
+        except OSError:
+            continue
+        if not d_resolved.is_dir():
+            continue
+        for name in ("claude", "claude-code"):
+            cand = d / name
+            try:
+                st = cand.lstat()
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                continue
+            if name == "claude-code":
+                issues.append(f"unexpected host claude-code entry: {cand}")
+                continue
+            try:
+                resolved = cand.resolve(strict=True)
+            except OSError:
+                issues.append(f"broken claude symlink: {cand}")
+                continue
+            allowed = (aclaude_target is not None and resolved == aclaude_target) or (
+                dots_zsh_target is not None and resolved == dots_zsh_target and d_resolved == zsh_bridge_dir
+            )
+            if not allowed:
+                issues.append(f"non-VM claude executable on host: {cand} -> {resolved}")
+
+    forbidden_paths = [
+        real_home / ".claude/local/claude",
+        real_home / ".local/share/claude",
+        real_home / "Library/Application Support/Tern/agents/claude",
+        pathlib.Path("/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code"),
+        pathlib.Path("/usr/local/lib/node_modules/@anthropic-ai/claude-code"),
+        real_home / ".npm-global/lib/node_modules/@anthropic-ai/claude-code",
+        real_home / ".bun/install/global/node_modules/@anthropic-ai/claude-code",
+        pathlib.Path("/opt/homebrew/Caskroom/claude-code"),
+        pathlib.Path("/usr/local/Caskroom/claude-code"),
+    ]
+    for fp in forbidden_paths:
+        if os.path.lexists(fp):
+            issues.append(f"host Claude installation present: {fp}")
+
+    tern_agents = real_home / "Library/Application Support/Tern/agents"
+    if tern_agents.is_dir():
+        for pat in (
+            "*/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*",
+            "*/node_modules/@agentclientprotocol/claude-agent-acp",
+        ):
+            for match in sorted(tern_agents.glob(pat)):
+                issues.append(f"Tern local Claude ACP artifact present: {match}")
+
+    tern_settings = real_home / "Library/Application Support/Tern/settings.json"
+    tern_note = "absent"
+    if os.path.lexists(tern_settings):
+        try:
+            tdata = json.loads(tern_settings.read_text(encoding="utf-8"))
+            if not isinstance(tdata, dict):
+                raise ValueError("root is not a JSON object")
+        except (OSError, ValueError) as exc:
+            issues.append(f"unreadable Tern settings {tern_settings}: {exc}")
+            tern_note = "invalid"
+        else:
+            agents_cfg = tdata.get("agents")
+            auto_acp = bool(agents_cfg.get("auto_acp")) if isinstance(agents_cfg, dict) else False
+            if auto_acp:
+                issues.append("Tern agents.auto_acp is enabled (intercepts claude locally via ACP)")
+            agent_cmd = tdata.get("agent_command")
+            if isinstance(agent_cmd, str):
+                if re.search(r"\btern\s+acp\s+claude\b|claude-agent-acp", agent_cmd, re.I):
+                    issues.append(f"Tern agent_command launches local ACP claude: {agent_cmd!r}")
+                else:
+                    try:
+                        tokens = shlex.split(agent_cmd)
+                    except ValueError:
+                        tokens = agent_cmd.split()
+                    if tokens:
+                        first = tokens[0]
+                        if os.path.basename(first) in ("claude", "claude-code"):
+                            cand_path = expand_host_path(cfg, first)
+                            try:
+                                r_cmd = cand_path.resolve(strict=True)
+                            except OSError:
+                                r_cmd = None
+                            if r_cmd is not None and r_cmd != aclaude_target:
+                                issues.append(f"Tern agent_command points to non-VM claude: {first!r}")
+                tern_note = f"agent_command={agent_cmd!r}, auto_acp={auto_acp}"
+            else:
+                tern_note = f"agent_command=unset, auto_acp={auto_acp}"
+
+    try:
+        ps_comm = subprocess.run(
+            ["/bin/ps", "-axww", "-o", "pid=,comm="],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        ps_args = subprocess.run(
+            ["/bin/ps", "-axww", "-o", "pid=,args="],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        issues.append(f"failed to inspect host processes: {exc}")
+    else:
+        if ps_comm.returncode != 0 or ps_args.returncode != 0:
+            issues.append("failed to inspect host processes (ps exited non-zero)")
+        else:
+            args_by_pid: dict[int, str] = {}
+            for line in ps_args.stdout.splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit():
+                    args_by_pid[int(parts[0])] = parts[1]
+            self_pid = os.getpid()
+            for line in ps_comm.stdout.splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) != 2 or not parts[0].isdigit():
+                    continue
+                pid = int(parts[0])
+                if pid == self_pid:
+                    continue
+                comm = parts[1].strip()
+                base = os.path.basename(comm)
+                cmdline = args_by_pid.get(pid, "")
+                if base in ("claude", "claude-code"):
+                    issues.append(f"native claude process running on host: pid={pid} ({comm})")
+                elif base == "tern" and re.search(r"\bacp\s+claude\b", cmdline):
+                    issues.append(f"Tern ACP claude process running on host: pid={pid}")
+                elif base in ("node", "bun", "deno") and re.search(
+                    r"claude-agent-acp|claude-agent-sdk-darwin|@anthropic-ai/claude-code", cmdline
+                ):
+                    issues.append(f"host JS runtime running Claude Code/ACP: pid={pid} ({base})")
+
+    if issues:
+        for item in issues:
+            print(f"  FAIL: {item}", file=sys.stderr)
+        return 1
+    print(f"  host claude binaries: NONE (wrapper -> {aclaude_target})")
+    print(f"  Tern config:          OK ({tern_note})")
+    print("  host processes:       OK (no local claude/ACP)")
+    return 0
+
+
 def cmd_verify(cfg: dict) -> int:
-    cmd_up(cfg)
-    prof = cfg["profile"]
     failures = 0
 
-    print("=== 1. anclav probe (isolation) ===")
+    print("=== 0. Host isolation (no native claude on Mac) ===")
+    if cmd_check_host(cfg) != 0:
+        failures += 1
+
+    cmd_up(cfg)
+    prof = cfg["profile"]
+
+    print("\n=== 1. anclav probe (isolation) ===")
     if run_anclav(cfg, "probe", prof, check=False).returncode != 0:
         failures += 1
     print("\n=== 2. anclav probe --reputation & ready (proxy + PinGate) ===")
@@ -2628,6 +2877,7 @@ def main() -> int:
     p_upd = sub.add_parser("update-claude")
     p_upd.add_argument("--if-running", action="store_true")
     p_upd.add_argument("--force", action="store_true")
+    sub.add_parser("check-host")
     sub.add_parser("verify")
     sub.add_parser("projects")
     sub.add_parser("sessions")
@@ -2692,6 +2942,8 @@ def main() -> int:
         cmd_sync_config(cfg, refresh_agy_auth=ns.refresh_agy_auth, if_running=ns.if_running)
     elif ns.cmd == "update-claude":
         return cmd_update_claude(cfg, if_running=ns.if_running, force=ns.force)
+    elif ns.cmd == "check-host":
+        return cmd_check_host(cfg)
     elif ns.cmd == "verify":
         return cmd_verify(cfg)
     elif ns.cmd == "projects":

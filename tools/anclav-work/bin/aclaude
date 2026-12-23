@@ -28,6 +28,14 @@ if [ $# -eq 0 ]; then
   exec "$WORK" claude
 fi
 
+# Подкоманды claude, а не имена проектов; у проекта дальше ничего нет или идёт «--».
+if [ $# -ge 2 ] && [ "$2" != "--" ]; then
+  case "$1" in
+    auth) exec "$WORK" claude -- "$@" ;;
+    mcp|plugin) set -- -- "$@" ;;
+  esac
+fi
+
 case "$1" in
   --)
     t="$(default_target)"
