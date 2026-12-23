@@ -14,12 +14,14 @@ import os
 import pathlib
 import pwd
 import re
+import selectors
 import shlex
 import socket
 import stat
 import subprocess
 import sys
 import tarfile
+import time
 import unicodedata
 
 SKILL_SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".ruff_cache"}
@@ -1805,8 +1807,484 @@ if __name__ == "__main__":
     raise SystemExit(main())
 """
 
+GUEST_CLAUDE_UPDATE_VM = r"""#!/usr/bin/env python3
+# anclav-work managed claude-update-vm
+# Verified self-updater for native Claude Code inside the anclav VM.
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import platform
+import pwd
+import re
+import selectors
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+GCS_BASE = "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases"
+VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+PLAT_MAP = {
+    "aarch64": "linux-arm64",
+    "arm64": "linux-arm64",
+    "x86_64": "linux-x64",
+    "amd64": "linux-x64",
+}
+MAX_METADATA_BYTES = 1024 * 1024
+MIN_BINARY_BYTES = 1024 * 1024
+MAX_BINARY_BYTES = 1024 * 1024 * 1024
+LOCK_WAIT_MAX_S = 960.0
+
+
+def fail(msg: str) -> None:
+    print(f"claude-update-vm: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def ensure_safe_dir(home: pathlib.Path, path: pathlib.Path, leaf_mode: int = 0o700) -> None:
+    uid = os.getuid()
+    gid = os.getgid()
+    cur = home
+    parts = path.relative_to(home).parts
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        is_leaf = idx == len(parts) - 1
+        try:
+            info = cur.lstat()
+        except FileNotFoundError:
+            try:
+                cur.mkdir(mode=leaf_mode if is_leaf else 0o700)
+            except FileExistsError:
+                pass
+            info = cur.lstat()
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            fail(f"unsafe directory: {cur}")
+        if info.st_mode & 0o002:
+            fail(f"world-writable directory: {cur}")
+        if (info.st_mode & 0o020) and info.st_gid != gid:
+            fail(f"group-writable directory owned by foreign group: {cur}")
+        if is_leaf:
+            cur_perm = info.st_mode & 0o777
+            tight = cur_perm & leaf_mode
+            if tight != cur_perm:
+                os.chmod(cur, tight)
+
+
+def validate_existing_binary(home: pathlib.Path, path: pathlib.Path) -> bool:
+    uid = os.getuid()
+    gid = os.getgid()
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        # Allow recovering from `claude update`, which symlinks ~/.local/bin/claude into ~/.local/share/claude/versions/.
+        if info.st_uid != uid:
+            fail(f"refusing unsafe target binary: {path}")
+        versions_dir = home / ".local/share/claude/versions"
+        try:
+            v_root = versions_dir.resolve(strict=True)
+            resolved = path.resolve(strict=True)
+            rinfo = resolved.lstat()
+        except OSError:
+            fail(f"refusing unsafe target binary: {path}")
+        if (
+            v_root != versions_dir
+            or not resolved.is_relative_to(v_root)
+            or not stat.S_ISREG(rinfo.st_mode)
+            or rinfo.st_uid != uid
+            or (rinfo.st_mode & 0o002)
+            or ((rinfo.st_mode & 0o020) and rinfo.st_gid != gid)
+        ):
+            fail(f"refusing unsafe target binary: {path}")
+        return True
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != uid:
+        fail(f"refusing unsafe target binary: {path}")
+    if (info.st_mode & 0o002) or ((info.st_mode & 0o020) and info.st_gid != gid):
+        fail(f"refusing writable target binary: {path}")
+    return True
+
+
+def clean_env(home: pathlib.Path) -> dict[str, str]:
+    # Strict allowlist: prevents ambient proxy, CA bundle, netrc, or linker env overrides.
+    return {
+        "HOME": str(home),
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "TERM": "dumb",
+        "DISABLE_AUTOUPDATER": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DO_NOT_TRACK": "1",
+    }
+
+
+def parse_claude_version(raw: str) -> str | None:
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        tok = line.split()[0]
+        return tok if VERSION_RE.fullmatch(tok) else None
+    return None
+
+
+def probe_version(binary: pathlib.Path, env: dict[str, str], timeout: int = 20) -> tuple[bool, str | None, str]:
+    try:
+        res = subprocess.run(
+            [str(binary), "--version"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, None, str(exc)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip().splitlines()
+        return False, None, detail[-1] if detail else f"exit {res.returncode}"
+    return True, parse_claude_version(res.stdout), res.stdout.strip()
+
+
+def resolve_curl() -> str:
+    if os.access("/usr/bin/curl", os.X_OK):
+        return "/usr/bin/curl"
+    found = shutil.which("curl")
+    if not found:
+        fail("curl is not installed")
+    return found
+
+
+def fetch_bounded_text(curl_bin: str, url: str, env: dict[str, str]) -> str:
+    proc = subprocess.Popen(
+        [
+            curl_bin,
+            "-q",
+            "--proto", "=https",
+            "--tlsv1.2",
+            "--proto-redir", "=https",
+            "-fsSL",
+            "--retry", "3",
+            "--retry-delay", "2",
+            "--retry-max-time", "60",
+            "--connect-timeout", "15",
+            "--max-time", "30",
+            "--max-filesize", str(MAX_METADATA_BYTES),
+            "--",
+            url,
+        ],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    os.set_blocking(proc.stdout.fileno(), False)
+    os.set_blocking(proc.stderr.fileno(), False)
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ, "out")
+    sel.register(proc.stderr, selectors.EVENT_READ, "err")
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    out_total = 0
+    err_total = 0
+    deadline = time.monotonic() + 75.0
+    try:
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                proc.kill()
+                proc.wait(timeout=5)
+                fail(f"timed out fetching {url}")
+            for key, _ in sel.select(timeout=remaining):
+                try:
+                    data = os.read(key.fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not data:
+                    sel.unregister(key.fileobj)
+                    continue
+                if key.data == "out":
+                    out_total += len(data)
+                    if out_total > MAX_METADATA_BYTES:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                        fail(f"metadata response exceeded {MAX_METADATA_BYTES} bytes: {url}")
+                    out_chunks.append(data)
+                elif err_total < 65536:
+                    keep = data[: 65536 - err_total]
+                    err_total += len(keep)
+                    err_chunks.append(keep)
+        rc = proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        fail(f"timed out fetching {url}")
+    finally:
+        sel.close()
+        proc.stdout.close()
+        proc.stderr.close()
+    if rc != 0:
+        err = b"".join(err_chunks).decode("utf-8", errors="replace").strip() or f"curl exit {rc}"
+        fail(f"failed to fetch {url}: {err}")
+    try:
+        return b"".join(out_chunks).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        fail(f"invalid UTF-8 from {url}: {exc}")
+    return ""
+
+
+def download_binary(curl_bin: str, url: str, dst: pathlib.Path, env: dict[str, str]) -> None:
+    try:
+        res = subprocess.run(
+            [
+                curl_bin,
+                "-q",
+                "--proto", "=https",
+                "--tlsv1.2",
+                "--proto-redir", "=https",
+                "-fsSL",
+                "--retry", "3",
+                "--retry-delay", "2",
+                "--retry-max-time", "660",
+                "--connect-timeout", "15",
+                "--max-time", "600",
+                "--max-filesize", str(MAX_BINARY_BYTES),
+                "-o", str(dst),
+                "--",
+                url,
+            ],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=690,
+        )
+    except subprocess.TimeoutExpired:
+        fail(f"timed out downloading {url}")
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout).strip() or f"curl exit {res.returncode}"
+        fail(f"failed to download {url}: {err}")
+
+
+def cleanup_stale_staging_dirs(local_bin: pathlib.Path) -> None:
+    uid = os.getuid()
+    for entry in local_bin.iterdir():
+        if not entry.name.startswith(".claude-update-"):
+            continue
+        try:
+            info = entry.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISLNK(info.st_mode) and stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def verify_elf_and_sha256(path: pathlib.Path, expected_sha: str, expected_size: int | None) -> None:
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        fail(f"missing downloaded binary: {exc}")
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        fail("downloaded binary is not a regular file")
+    if info.st_size < MIN_BINARY_BYTES or info.st_size > MAX_BINARY_BYTES:
+        fail(f"downloaded binary size out of bounds: {info.st_size}")
+    if expected_size is not None and info.st_size != expected_size:
+        fail(f"downloaded binary size mismatch: got {info.st_size}, expected {expected_size}")
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        head = f.read(1024 * 1024)
+        if not head.startswith(b"\x7fELF"):
+            fail("downloaded binary is not an ELF executable")
+        h.update(head)
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+        os.fsync(f.fileno())
+    actual_sha = h.hexdigest().lower()
+    if not hmac.compare_digest(actual_sha, expected_sha):
+        fail(f"SHA-256 mismatch: got {actual_sha}, expected {expected_sha}")
+
+
+def fsync_dir(path: pathlib.Path) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="claude-update-vm")
+    parser.add_argument("--force", action="store_true", help="Reinstall even if already on the latest version")
+    parser.add_argument("--non-blocking", action="store_true", help="Exit 0 immediately if another update holds the lock")
+    ns = parser.parse_args()
+
+    os.umask(0o077)
+    plat = PLAT_MAP.get(platform.machine().lower())
+    if not plat:
+        fail(f"unsupported architecture: {platform.machine()}")
+
+    home = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True)
+    cache_dir = home / ".cache/anclav-work"
+    local_bin = home / ".local/bin"
+    ensure_safe_dir(home, cache_dir, 0o700)
+    ensure_safe_dir(home, local_bin, 0o700)
+
+    lock_path = cache_dir / "claude-update.lock"
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        linfo = os.fstat(lock_fd)
+        if not stat.S_ISREG(linfo.st_mode) or linfo.st_uid != os.getuid():
+            fail(f"unsafe lock file: {lock_path}")
+        if linfo.st_mode & 0o077:
+            os.fchmod(lock_fd, 0o600)
+        lock_deadline = time.monotonic() + LOCK_WAIT_MAX_S
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if ns.non_blocking and not ns.force:
+                    print("claude-code: another update is already running")
+                    return 0
+                if time.monotonic() >= lock_deadline:
+                    fail(f"timed out waiting for update lock after {int(LOCK_WAIT_MAX_S)}s")
+                time.sleep(0.5)
+
+        cleanup_stale_staging_dirs(local_bin)
+
+        claude_bin = local_bin / "claude"
+        env = clean_env(home)
+        current_ver: str | None = None
+        if validate_existing_binary(home, claude_bin) and os.access(claude_bin, os.X_OK):
+            ok, parsed, _ = probe_version(claude_bin, env, timeout=15)
+            if ok:
+                current_ver = parsed
+
+        curl_bin = resolve_curl()
+        latest_ver = fetch_bounded_text(curl_bin, f"{GCS_BASE}/latest", env).strip()
+        if not VERSION_RE.fullmatch(latest_ver):
+            fail(f"invalid release version from GCS: {latest_ver!r}")
+
+        if not ns.force and current_ver == latest_ver:
+            print(f"claude-code: up to date ({latest_ver})")
+            return 0
+
+        manifest_raw = fetch_bounded_text(curl_bin, f"{GCS_BASE}/{latest_ver}/manifest.json", env)
+        try:
+            manifest = json.loads(manifest_raw)
+        except ValueError as exc:
+            fail(f"invalid manifest JSON: {exc}")
+        if not isinstance(manifest, dict):
+            fail("manifest JSON is not an object")
+        if manifest.get("version") != latest_ver:
+            fail(f"manifest version mismatch: got {manifest.get('version')!r}, expected {latest_ver!r}")
+        platforms = manifest.get("platforms")
+        plat_info = platforms.get(plat) if isinstance(platforms, dict) else None
+        if not isinstance(plat_info, dict):
+            fail(f"platform {plat!r} missing from manifest")
+        if plat_info.get("binary", "claude") != "claude":
+            fail(f"unexpected binary name in manifest: {plat_info.get('binary')!r}")
+        raw_sha = plat_info.get("checksum")
+        if not isinstance(raw_sha, str) or not SHA256_RE.fullmatch(raw_sha):
+            fail(f"missing or invalid SHA-256 checksum for {plat}")
+        expected_sha = raw_sha.lower()
+        raw_size = plat_info.get("size")
+        expected_size: int | None = None
+        if raw_size is not None:
+            if not isinstance(raw_size, int) or isinstance(raw_size, bool):
+                fail(f"invalid size in manifest: {raw_size!r}")
+            if raw_size < MIN_BINARY_BYTES or raw_size > MAX_BINARY_BYTES:
+                fail(f"manifest size out of bounds: {raw_size}")
+            expected_size = raw_size
+
+        stage_dir = pathlib.Path(tempfile.mkdtemp(prefix=".claude-update-", dir=str(local_bin)))
+        try:
+            os.chmod(stage_dir, 0o700)
+            staged = stage_dir / "claude"
+            download_binary(curl_bin, f"{GCS_BASE}/{latest_ver}/{plat}/claude", staged, env)
+            verify_elf_and_sha256(staged, expected_sha, expected_size)
+            os.chmod(staged, 0o700)
+            ok, staged_ver, detail = probe_version(staged, env, timeout=20)
+            if not ok or staged_ver != latest_ver:
+                fail(f"staged binary smoke check failed (got {staged_ver!r}, expected {latest_ver!r}: {detail})")
+            validate_existing_binary(home, claude_bin)
+            os.replace(staged, claude_bin)
+            fsync_dir(local_bin)
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+        if current_ver is None:
+            print(f"claude-code: installed {latest_ver}")
+        elif current_ver == latest_ver:
+            print(f"claude-code: reinstalled {latest_ver}")
+        else:
+            print(f"claude-code: updated {current_ver} -> {latest_ver}")
+        return 0
+    finally:
+        os.close(lock_fd)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+"""
+
+GUEST_CLAUDE_UPDATE_SERVICE = """# anclav-work managed claude-code-update.service
+[Unit]
+Description=Update Claude Code inside anclav VM
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+Environment=DISABLE_AUTOUPDATER=1
+Environment=DISABLE_TELEMETRY=1
+Environment=DISABLE_ERROR_REPORTING=1
+Environment=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+Environment=DO_NOT_TRACK=1
+ExecStart=/usr/bin/python3 %h/.local/bin/claude-update-vm --non-blocking
+TimeoutStartSec=930
+"""
+
+GUEST_CLAUDE_UPDATE_TIMER = """# anclav-work managed claude-code-update.timer
+[Unit]
+Description=Periodically update Claude Code inside anclav VM
+
+[Timer]
+OnStartupSec=2min
+OnCalendar=*-*-* 00,12:00:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=claude-code-update.service
+
+[Install]
+WantedBy=timers.target
+"""
+
 GUEST_APPLY_PY = r"""
-import atexit, base64, fcntl, hashlib, io, json, os, pathlib, re, shutil, stat, sys, tarfile, tempfile
+import atexit, base64, fcntl, hashlib, io, json, os, pathlib, re, shutil, stat, subprocess, sys, tarfile, tempfile
 
 os.umask(0o077)
 payload = json.loads(sys.stdin.read())
@@ -1869,7 +2347,10 @@ def ensure_safe_dir(path: pathlib.Path, mode: int = 0o700) -> None:
         try:
             info = cur_path.lstat()
         except FileNotFoundError:
-            cur_path.mkdir(mode=step_mode)
+            try:
+                cur_path.mkdir(mode=step_mode)
+            except FileExistsError:
+                pass
             info = cur_path.lstat()
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
             raise RuntimeError(f"Unsafe directory: {cur_path}")
@@ -2329,9 +2810,9 @@ if claude_skills.is_dir():
             os.symlink(claude_skills, agents_skills)
 
 local_bin = home / ".local/bin"
+ensure_safe_dir(local_bin, 0o700)
 xclip_path = local_bin / "xclip"
 if payload.get("xclip_shim"):
-    local_bin.mkdir(parents=True, exist_ok=True, mode=0o700)
     atomic_write(xclip_path, payload["xclip_shim"], 0o700)
 elif xclip_path.is_file() and not xclip_path.is_symlink():
     try:
@@ -2340,6 +2821,42 @@ elif xclip_path.is_file() and not xclip_path.is_symlink():
         head = b""
     if b"# anclav-work managed xclip shim" in head:
         xclip_path.unlink(missing_ok=True)
+
+claude_timer_summary = ""
+if payload.get("claude_update_vm_script"):
+    atomic_write(local_bin / "claude-update-vm", payload["claude_update_vm_script"], 0o700)
+if payload.get("claude_update_service") and payload.get("claude_update_timer"):
+    ensure_safe_dir(home / ".config", 0o755)
+    ensure_safe_dir(home / ".config/systemd", 0o755)
+    sd_user_dir = home / ".config/systemd/user"
+    ensure_safe_dir(sd_user_dir, 0o700)
+    svc_path = sd_user_dir / "claude-code-update.service"
+    tmr_path = sd_user_dir / "claude-code-update.timer"
+    old_tmr = tmr_path.read_text(encoding="utf-8") if tmr_path.is_file() and not tmr_path.is_symlink() else None
+    atomic_write(svc_path, payload["claude_update_service"], 0o600)
+    atomic_write(tmr_path, payload["claude_update_timer"], 0o600)
+    systemctl = shutil.which("systemctl")
+    uid = os.getuid()
+    user_bus = pathlib.Path(f"/run/user/{uid}/bus")
+    if systemctl and user_bus.is_socket():
+        sd_env = dict(os.environ)
+        sd_env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+        sd_env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+        sd_cmds = [
+            [systemctl, "--user", "daemon-reload"],
+            [systemctl, "--user", "enable", "--now", "claude-code-update.timer"],
+        ]
+        if old_tmr is not None and old_tmr != payload["claude_update_timer"]:
+            sd_cmds.append([systemctl, "--user", "restart", "claude-code-update.timer"])
+        for sd_args in sd_cmds:
+            res = subprocess.run(sd_args, env=sd_env, capture_output=True, text=True, timeout=30)
+            if res.returncode != 0:
+                detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
+                raise RuntimeError(f"{' '.join(sd_args)} failed: {detail}")
+        claude_timer_summary = "; claude_updater=timer-active"
+    else:
+        print("Warning: systemd user bus unavailable; claude-code-update.timer written but not enabled", file=sys.stderr)
+        claude_timer_summary = "; claude_updater=written"
 
 def sync_dir_symlinks(src_dir: pathlib.Path, dst_dir: pathlib.Path, skip_fn) -> None:
     try:
@@ -2564,7 +3081,7 @@ if isinstance(agy_payload, dict):
     if port_map:
         agy_summary = f"; agy_profiles={sorted(port_map)} (auth_seeded={auth_seeded}, auth_kept={auth_kept})"
 
-print(f"Synced into {home}: MCPs={sorted(mcp_servers.keys())} (Claude, Codex, OpenCode, Antigravity){agy_summary}")
+print(f"Synced into {home}: MCPs={sorted(mcp_servers.keys())} (Claude, Codex, OpenCode, Antigravity){agy_summary}{claude_timer_summary}")
 """
 
 
@@ -2574,6 +3091,97 @@ def _expand(real_home: pathlib.Path, raw: str) -> pathlib.Path:
     if raw.startswith("~/"):
         return real_home / raw[2:].lstrip("/")
     return pathlib.Path(raw)
+
+
+def _run_bounded_ssh(
+    cmd: list[str],
+    stdin_data: bytes,
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 180.0,
+    max_bytes: int = 2 * 1024 * 1024,
+) -> tuple[int, bytes, bytes, bool]:
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    sel = selectors.DefaultSelector()
+    out_buf = bytearray()
+    err_buf = bytearray()
+    overflow = False
+    deadline = time.monotonic() + timeout
+    try:
+        os.set_blocking(proc.stdin.fileno(), False)
+        os.set_blocking(proc.stdout.fileno(), False)
+        os.set_blocking(proc.stderr.fileno(), False)
+        in_view = memoryview(stdin_data)
+        in_off = 0
+        if in_off < len(in_view):
+            sel.register(proc.stdin, selectors.EVENT_WRITE, "in")
+        else:
+            proc.stdin.close()
+        sel.register(proc.stdout, selectors.EVENT_READ, "out")
+        sel.register(proc.stderr, selectors.EVENT_READ, "err")
+
+        while sel.get_map():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            for key, _ in sel.select(timeout=min(left, 0.25)):
+                tag = key.data
+                if tag == "in":
+                    try:
+                        written = os.write(key.fd, in_view[in_off : in_off + 65536])
+                        in_off += written
+                    except BlockingIOError:
+                        continue
+                    except (BrokenPipeError, OSError):
+                        in_off = len(in_view)
+                    if in_off >= len(in_view):
+                        sel.unregister(proc.stdin)
+                        proc.stdin.close()
+                else:
+                    try:
+                        chunk = os.read(key.fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        sel.unregister(key.fileobj)
+                        key.fileobj.close()
+                        continue
+                    buf = out_buf if tag == "out" else err_buf
+                    if len(buf) + len(chunk) > max_bytes:
+                        overflow = True
+                        proc.kill()
+                        break
+                    buf.extend(chunk)
+            if overflow:
+                break
+        if overflow:
+            proc.wait(timeout=3)
+            return -1, bytes(out_buf), bytes(err_buf), True
+        left = max(0.1, deadline - time.monotonic())
+        rc = proc.wait(timeout=left)
+        return rc, bytes(out_buf), bytes(err_buf), False
+    except BaseException:
+        proc.kill()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        for key in list(sel.get_map().values()):
+            sel.unregister(key.fileobj)
+            try:
+                key.fileobj.close()
+            except OSError:
+                pass
+        sel.close()
 
 
 def sync_into_guest(
@@ -2634,21 +3242,42 @@ def sync_into_guest(
         "assets_tar_b64": tar_b64,
         "assets_manifest": assets_manifest,
         "xclip_shim": GUEST_XCLIP_SHIM if cfg.get("clipboard_image_bridge", True) else None,
+        "claude_update_vm_script": GUEST_CLAUDE_UPDATE_VM,
+        "claude_update_service": GUEST_CLAUDE_UPDATE_SERVICE,
+        "claude_update_timer": GUEST_CLAUDE_UPDATE_TIMER,
         "agy": agy_payload,
         "agy_profile_vm_script": GUEST_AGY_PROFILE_VM,
     }
 
-    r = subprocess.run(
-        [*ssh_base_cmd, f"python3 -c {shlex.quote(GUEST_APPLY_PY)}"],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    if r.returncode != 0:
-        raise RuntimeError(f"Guest config sync failed ({r.returncode}):\n{r.stderr}\n{r.stdout}")
-    for line in r.stderr.splitlines()[:50]:
+    try:
+        rc, out_b, err_b, overflow = _run_bounded_ssh(
+            [*ssh_base_cmd, f"python3 -c {shlex.quote(GUEST_APPLY_PY)}"],
+            json.dumps(payload).encode("utf-8"),
+            env=env,
+            timeout=180.0,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Guest config sync timed out") from None
+    if overflow:
+        raise RuntimeError("Guest config sync output exceeded size limit")
+    out_text = out_b.decode("utf-8", errors="replace")
+    err_text = err_b.decode("utf-8", errors="replace")
+    if rc != 0:
+        safe_err = "\n".join(
+            _sanitize_terminal_text(line, max_len=1000)
+            for line in err_text.splitlines()[:50]
+            if line.strip()
+        )
+        safe_out = "\n".join(
+            _sanitize_terminal_text(line, max_len=1000)
+            for line in out_text.splitlines()[:50]
+            if line.strip()
+        )
+        detail = "\n".join(part for part in (safe_err, safe_out) if part)
+        raise RuntimeError(f"Guest config sync failed ({rc})" + (f":\n{detail}" if detail else ""))
+    for line in err_text.splitlines()[:50]:
         if line.strip():
             print(_sanitize_terminal_text(line, max_len=8000), file=sys.stderr)
-    if r.stdout.strip():
-        print(r.stdout.strip())
+    for line in out_text.splitlines()[:50]:
+        if line.strip():
+            print(_sanitize_terminal_text(line, max_len=2000))

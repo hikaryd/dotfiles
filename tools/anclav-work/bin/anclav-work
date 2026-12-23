@@ -842,6 +842,44 @@ def cmd_sync_config(cfg: dict, *, refresh_agy_auth: bool = False, if_running: bo
     sync_into_guest(cfg, base_cmd, guest_user, env=anclav_env(cfg), refresh_agy_auth=refresh_agy_auth)
 
 
+def cmd_update_claude(cfg: dict, *, if_running: bool = False, force: bool = False) -> int:
+    if if_running and not vm_running(cfg):
+        print(f"Profile '{cfg['profile']}' is stopped; skipping Claude Code update.")
+        return 0
+    cmd_up(cfg)
+    base_cmd, guest_user = ssh_base_cmd(cfg)
+    env = anclav_env(cfg)
+    updater = f"/home/{guest_user}/.local/bin/claude-update-vm"
+    q_updater = shlex.quote(updater)
+    probe_cmd = f"test -f {q_updater} && test ! -L {q_updater} && test -x {q_updater}"
+    try:
+        probe_rc, _, _, probe_overflow = _run_bounded_ssh([*base_cmd, probe_cmd], b"", env, timeout=15.0)
+    except subprocess.TimeoutExpired:
+        print("Error: timed out checking Claude Code updater inside VM", file=sys.stderr)
+        return 1
+    if probe_overflow:
+        print("Error: unexpected guest output while checking Claude Code updater", file=sys.stderr)
+        return 1
+    if probe_rc != 0:
+        sync_into_guest(cfg, base_cmd, guest_user, env=env)
+    remote_cmd = f"/usr/bin/python3 {q_updater}" + (" --force" if force else "")
+    try:
+        rc, out_b, err_b, overflow = _run_bounded_ssh([*base_cmd, remote_cmd], b"", env, timeout=1900.0)
+    except subprocess.TimeoutExpired:
+        print("Error: Claude Code update inside VM timed out", file=sys.stderr)
+        return 1
+    if overflow:
+        print("Error: Claude Code updater output exceeded size limit", file=sys.stderr)
+        return 1
+    for line in out_b.decode("utf-8", errors="replace").splitlines()[:50]:
+        if line.strip():
+            print(_sanitize_terminal_text(line, max_len=500))
+    for line in err_b.decode("utf-8", errors="replace").splitlines()[:50]:
+        if line.strip():
+            print(_sanitize_terminal_text(line, max_len=500), file=sys.stderr)
+    return rc
+
+
 def cmd_provision(cfg: dict) -> None:
     cmd_up(cfg)
     base_cmd, _ = ssh_base_cmd(cfg)
@@ -879,7 +917,7 @@ def _read_proxy_for_bootstrap(cfg: dict, explicit_exit: str | None) -> tuple[str
             raw = (cg_data.get("proxy_url") or "").strip()
         if not raw:
             if not sys.stdin.isatty():
-                raise RuntimeError("No proxy found in ~/.config/claude-guard/settings.json; pass --exit <url> or run interactively")
+                raise RuntimeError("No exit proxy configured; pass --exit <url> or run interactively")
             with warnings.catch_warnings():
                 warnings.simplefilter("error", getpass.GetPassWarning)
                 raw = getpass.getpass("Exit URL (http://user:pass@ip:port, socks5://..., or none): ").strip()
@@ -2403,6 +2441,21 @@ else
   echo "  context-mode: FAIL (plugin missing or installed_plugins.json invalid)"
   FAIL=1
 fi
+if [ -f "$HOME/.local/bin/claude-update-vm" ] && [ ! -L "$HOME/.local/bin/claude-update-vm" ] && [ -x "$HOME/.local/bin/claude-update-vm" ]; then
+  echo "  claude-update-vm: OK"
+else
+  echo "  claude-update-vm: MISSING"
+  FAIL=1
+fi
+SD_UID="$(id -u)"
+TIMER_ENABLED="$(XDG_RUNTIME_DIR="/run/user/$SD_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$SD_UID/bus" systemctl --user is-enabled claude-code-update.timer 2>/dev/null || true)"
+TIMER_ACTIVE="$(XDG_RUNTIME_DIR="/run/user/$SD_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$SD_UID/bus" systemctl --user is-active claude-code-update.timer 2>/dev/null || true)"
+if [ "$TIMER_ENABLED" = "enabled" ] && [ "$TIMER_ACTIVE" = "active" ]; then
+  echo "  claude-code-update.timer: enabled, active"
+else
+  echo "  claude-code-update.timer: FAIL (enabled=${{TIMER_ENABLED:-unknown}}, active=${{TIMER_ACTIVE:-unknown}})"
+  FAIL=1
+fi
 {agy_verify_block}
 exit $FAIL
 """
@@ -2514,6 +2567,9 @@ def main() -> int:
     p_sync = sub.add_parser("sync-config")
     p_sync.add_argument("--refresh-agy-auth", action="store_true")
     p_sync.add_argument("--if-running", action="store_true")
+    p_upd = sub.add_parser("update-claude")
+    p_upd.add_argument("--if-running", action="store_true")
+    p_upd.add_argument("--force", action="store_true")
     sub.add_parser("verify")
     sub.add_parser("projects")
     p_sh = sub.add_parser("shell")
@@ -2575,6 +2631,8 @@ def main() -> int:
         cmd_provision(cfg)
     elif ns.cmd == "sync-config":
         cmd_sync_config(cfg, refresh_agy_auth=ns.refresh_agy_auth, if_running=ns.if_running)
+    elif ns.cmd == "update-claude":
+        return cmd_update_claude(cfg, if_running=ns.if_running, force=ns.force)
     elif ns.cmd == "verify":
         return cmd_verify(cfg)
     elif ns.cmd == "projects":

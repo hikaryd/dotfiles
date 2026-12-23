@@ -10,7 +10,7 @@ anclav-work: изолированная Debian 13 microVM для Claude Code и 
      При использовании corp-safe положите токен (0600) в ~/.config/anclav-work/corp-safe.token.
   2. anclav-work bootstrap
      Установит anclav (если нет), скачает Debian 13 образ, соберёт ISO шрифтов macOS,
-     создаст профиль work с прокси (возьмёт из ~/.config/claude-guard/settings.json или спросит скрыто),
+     создаст профиль work с прокси (спросит скрыто или примет через --exit),
      включит PinGate (--exit-pin ip) и Camoufox, провижит тулчейны, Serena, Podman, БД, Claude Code и проверит всё.
   3. Первый вход в аккаунт Claude: abrowser (Camoufox за тем же прокси), затем aclaude.
 
@@ -23,9 +23,11 @@ anclav-work: изолированная Debian 13 microVM для Claude Code и 
   anclav-work attach <dir> [alias]   подключить папку в ~/work/<alias> (BLAKE3 sync)
   anclav-work projects               список подключённых папок
   anclav-work import-sessions [dir|--all] [--session UUID] [--with-memory] [--force]
-                                     перенести сессии Claude Code из claude-guard / ~/.claude в VM
+                                     перенести сессии Claude Code из ~/.claude в VM
   anclav-work sync-config [--refresh-agy-auth] [--if-running]
-                                     обновить git/SSH/MCP/правила/команды/скиллы/статусбар/профили agy и туннели в VM
+                                     обновить git/SSH/MCP/правила/команды/скиллы/статусбар/автообновление Claude/профили agy и туннели в VM
+  anclav-work update-claude [--if-running] [--force]
+                                     проверить и обновить Claude Code в VM (также обновляется автоматически по systemd-таймеру claude-code-update.timer)
   anclav-work status | verify        статус и сквозная проверка изоляции/прокси/Git/MCP
   anclav-work down [--vm]            остановить мосты (с --vm также остановить VM)
 

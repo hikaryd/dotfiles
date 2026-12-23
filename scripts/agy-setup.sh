@@ -102,19 +102,15 @@ def build_mcp(repo, home, serena_data):
             continue
         servers[name] = resolved
 
-    # Legacy ~/.claude.json first so active claude-guard settings take precedence.
-    for claude_json in (
-        home / ".claude.json",
-        home / ".local/share/claude-guard/home/.claude/.claude.json",
-    ):
-        if claude_json.exists() and not claude_json.is_symlink():
-            cdata = read_private_json(claude_json)
-            raw_servers = cdata.get("mcpServers")
-            if isinstance(raw_servers, dict):
-                for name, cfg in raw_servers.items():
-                    cleaned = clean_mcp_entry(cfg)
-                    if cleaned and is_executable_cmd(cleaned):
-                        servers[name] = cleaned
+    claude_json = home / ".claude.json"
+    if claude_json.exists() and not claude_json.is_symlink():
+        cdata = read_private_json(claude_json)
+        raw_servers = cdata.get("mcpServers")
+        if isinstance(raw_servers, dict):
+            for name, cfg in raw_servers.items():
+                cleaned = clean_mcp_entry(cfg)
+                if cleaned and is_executable_cmd(cleaned):
+                    servers[name] = cleaned
 
     for overlay in (
         home / ".config/antigravity/mcp.private.json",

@@ -81,10 +81,6 @@
       create: true
       force: true
 - shell:
-    - command: bash scripts/claude-statusbar-install.sh
-      description: Статусбар Claude во всех профилях
-      stdout: true
-      stderr: true
     - command: bat cache --build
       description: Кэш темы Ayu для bat
       stdout: true

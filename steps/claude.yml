@@ -1,5 +1,0 @@
-- shell:
-    - command: bash tools/claude-setup/install.sh
-      description: Локальный guard для Claude, без ключей и скачиваний
-      stdout: true
-      stderr: true

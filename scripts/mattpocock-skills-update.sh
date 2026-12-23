@@ -10,7 +10,6 @@ elif [[ $# -ne 0 ]]; then
   exit 2
 fi
 
-export MATTPOCOCK_UPDATE_SCRIPT="${BASH_SOURCE[0]}"
 export MATTPOCOCK_UPDATE_FORCE="$FORCE"
 
 python3 -I - <<'PY'
@@ -132,26 +131,18 @@ def parse_install_results(raw_stdout, agents_skills):
     return sorted(set(installed))
 
 
-def skills_present(names, agents_skills, claude_profile):
+def skills_present(names, agents_skills):
     if not names:
         return False
-    check_claude = claude_profile.is_dir() and not claude_profile.is_symlink()
     for name in names:
         if not is_safe_name(name):
             return False
         if not (agents_skills / name / "SKILL.md").is_file():
             return False
-        if check_claude and not (claude_profile / "skills" / name / "SKILL.md").is_file():
-            return False
     return True
 
 
 def main():
-    # Resolve through ~/.config/dots symlink to locate sibling sync scripts in dots.
-    script_path = pathlib.Path(os.environ["MATTPOCOCK_UPDATE_SCRIPT"]).resolve(strict=True)
-    repo = script_path.parent.parent
-    claude_script = repo / "scripts/claude-config.sh"
-
     home = pathlib.Path.home().resolve(strict=True)
     state_dir = home / ".local/state/dots"
     ensure_safe_dir(state_dir, 0o700)
@@ -173,10 +164,9 @@ def main():
         prev_skills = [s for s in state.get("skills", []) if is_safe_name(s)] if isinstance(state.get("skills"), list) else []
 
         agents_skills = home / ".agents/skills"
-        claude_profile = home / ".local/share/claude-guard/home/.claude"
 
         remote_sha = fetch_remote_head()
-        if not force and state.get("commit") == remote_sha and skills_present(prev_skills, agents_skills, claude_profile):
+        if not force and state.get("commit") == remote_sha and skills_present(prev_skills, agents_skills):
             if sys.stdout.isatty():
                 print(f"mattpocock-skills: уже актуально ({remote_sha[:7]}, {len(prev_skills)} скиллов)")
             return
@@ -214,23 +204,6 @@ def main():
                     if agents_target.exists() and not agents_target.is_symlink() and agents_target.is_dir():
                         shutil.rmtree(agents_target)
                         removed.append(name)
-                    cg_link = claude_profile / "skills" / name
-                    if cg_link.is_symlink() and os.readlink(cg_link) == str(agents_target):
-                        cg_link.unlink()
-
-        if claude_profile.is_dir() and not claude_profile.is_symlink():
-            if not claude_script.is_file():
-                raise RuntimeError(f"Sync script not found under {repo}")
-            res = subprocess.run(
-                ["/bin/bash", str(claude_script)],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            if res.returncode != 0:
-                detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
-                raise RuntimeError(f"claude-config.sh failed: {detail}")
 
         anclav_bin = home / ".local/bin/anclav-work"
         anclav_cfg = home / ".config/anclav-work/config.json"
