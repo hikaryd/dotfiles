@@ -112,6 +112,7 @@
         # Архивы и статусная строка
         install_plugin "KKV9/compress"                compress.yazi
         install_plugin "imsi32/yatline"               yatline.yazi
+        ya pkg upgrade
       description: Плагины yazi
       stdout: true
       stderr: true
