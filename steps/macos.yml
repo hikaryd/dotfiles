@@ -20,6 +20,18 @@
       path: config/apolloshell/themes/AuroraShell.css
       create: true
       force: true
+    ~/Library/Application Support/Tern/themes/dots.json:
+      path: config/tern/theme.json
+      create: true
+      force: true
+    ~/Library/Application Support/Tern/plugins/dots:
+      path: config/tern/plugin
+      create: true
+      force: true
+    ~/.local/libexec/dots/nu:
+      path: config/tern/bin/nu
+      create: true
+      force: true
 
 - shell:
     - description: "Очистка удалённых beatapi и jevgrep"
@@ -36,6 +48,10 @@
       command: build/bin/dots-tools setup tinycast-hotkey
     - description: "ApolloShell: релиз, кнопка строки меню и автозапуск"
       command: scripts/apolloshell-install.sh
+      stdout: true
+      stderr: true
+    - description: "Tern: релиз, хоткеи и настройки"
+      command: scripts/tern-install.sh
       stdout: true
       stderr: true
     - description: "Батарея и звук в Vorssaint"

@@ -880,6 +880,64 @@ def cmd_update_claude(cfg: dict, *, if_running: bool = False, force: bool = Fals
     return rc
 
 
+GUEST_SESSIONS_SCRIPT = r"""
+import json, pathlib
+home = pathlib.Path.home()
+found = []
+for path in (home / ".claude/sessions").glob("*.json"):
+    try:
+        item = json.loads(path.read_text())
+        stat = pathlib.Path("/proc", str(int(item["pid"])), "stat").read_text()
+        # pid мог достаться другому процессу, поэтому сверяем время старта.
+        if str(item["procStart"]) != stat.rsplit(")", 1)[1].split()[19]:
+            continue
+        found.append({
+            "id": item["sessionId"],
+            "dir": item["cwd"],
+            "started_at": int(item["startedAt"]),
+            "status": item.get("status", ""),
+        })
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        continue
+print(json.dumps({"home": str(home), "sessions": found}))
+"""
+
+
+def cmd_sessions(cfg: dict) -> int:
+    projects = [
+        {"name": p["name"], "host_path": p["host_path"]}
+        for p in profile_meta(cfg).get("projects", [])
+        if "name" in p and "host_path" in p
+    ]
+    home, sessions = "", []
+    running = vm_running(cfg)
+    if running:
+        base_cmd, _ = ssh_base_cmd(cfg)
+        try:
+            rc, out, _, overflow = _run_bounded_ssh(
+                [*base_cmd, "/usr/bin/python3 -I -"], GUEST_SESSIONS_SCRIPT.encode(), anclav_env(cfg), timeout=20.0
+            )
+        except subprocess.TimeoutExpired:
+            print("Error: timed out listing Claude Code sessions inside VM", file=sys.stderr)
+            return 1
+        if rc != 0 or overflow:
+            print("Error: could not list Claude Code sessions inside VM", file=sys.stderr)
+            return 1
+        try:
+            guest = json.loads(out)
+            # projects берём только с хоста: по ним выбирается папка, которую подключит aclaude.
+            home = str(guest["home"])
+            sessions = [
+                {"id": str(i["id"]), "dir": str(i["dir"]), "started_at": int(i["started_at"]), "status": str(i["status"])}
+                for i in guest["sessions"]
+            ]
+        except (ValueError, KeyError, TypeError):
+            print("Error: malformed Claude Code session list from VM", file=sys.stderr)
+            return 1
+    print(json.dumps({"running": running, "projects": projects, "home": home, "sessions": sessions}))
+    return 0
+
+
 def cmd_provision(cfg: dict) -> None:
     cmd_up(cfg)
     base_cmd, _ = ssh_base_cmd(cfg)
@@ -2572,6 +2630,7 @@ def main() -> int:
     p_upd.add_argument("--force", action="store_true")
     sub.add_parser("verify")
     sub.add_parser("projects")
+    sub.add_parser("sessions")
     p_sh = sub.add_parser("shell")
     p_sh.add_argument("project", nargs="?")
     p_cl = sub.add_parser("claude")
@@ -2637,6 +2696,8 @@ def main() -> int:
         return cmd_verify(cfg)
     elif ns.cmd == "projects":
         run_anclav(cfg, "project", "list", cfg["profile"])
+    elif ns.cmd == "sessions":
+        return cmd_sessions(cfg)
     elif ns.cmd == "attach":
         cmd_attach(cfg, ns.host_dir, ns.name)
     elif ns.cmd == "import-sessions":

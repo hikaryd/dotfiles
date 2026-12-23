@@ -14,7 +14,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-var toolNames = []string{"ghostty", "nushell", "tmux", "gitui", "kdash", "yazi", "nvim", "zsh", "fastfetch"}
+var toolNames = []string{"ghostty", "tern", "nushell", "tmux", "gitui", "kdash", "yazi", "nvim", "zsh", "fastfetch"}
 
 type palette map[string]map[string]string
 
@@ -189,6 +189,8 @@ func (g generator) generate(name string) error {
 			},
 			func(f string, v string) string { return f + " = " + strings.TrimPrefix(v, "#") },
 			func(i int, v string) string { return fmt.Sprintf("palette = %d=%s", i, v) })
+	case "tern":
+		return g.ternTheme()
 	default:
 		return g.generateTool(name)
 	}
@@ -220,5 +222,33 @@ func (g generator) prependColors(name, relative, stale string, fields []colorFie
 		return err
 	}
 	fmt.Fprintf(g.out, "  %s: %s\n", name, path)
+	return nil
+}
+
+func (g generator) ternTheme() error {
+	const relative = "tern/theme.json"
+	text, err := readText(g.path(relative))
+	if err != nil {
+		return err
+	}
+	fields := []colorField{{"background", "editor", "bg"}, {"foreground", "editor", "fg"}, {"accent", "common", "accent"}}
+	for _, key := range terminalKeys {
+		name := key
+		if rest, ok := strings.CutPrefix(key, "bright_"); ok {
+			name = "bright" + strings.ToUpper(rest[:1]) + rest[1:]
+		}
+		fields = append(fields, colorField{name, "terminal", key})
+	}
+	for _, f := range fields {
+		value, err := g.color(f.section, f.key)
+		if err != nil {
+			return err
+		}
+		text = replace(text, `"`+f.name+`": "#[0-9a-fA-F]{6}"`, `"`+f.name+`": "`+value+`"`)
+	}
+	if err := g.write(relative, text, false); err != nil {
+		return err
+	}
+	fmt.Fprintf(g.out, "  tern: %s\n", g.path(relative))
 	return nil
 }

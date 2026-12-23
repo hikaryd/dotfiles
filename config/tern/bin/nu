@@ -1,0 +1,3 @@
+#!/bin/sh
+# Tern включает интеграцию только для шелла с именем nu, а dots-nu ещё готовит команды из zsh.
+exec "$HOME/.local/bin/dots-terminal" --shell "$@"

@@ -1,0 +1,7 @@
+schema = 1
+id = "dots"
+name = "Dots"
+version = "1"
+description = "Привычки из tmux: последняя панель и сессия, окна gitui и dots, scratch"
+icon = "terminal"
+window = "window.luau"

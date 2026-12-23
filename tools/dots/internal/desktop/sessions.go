@@ -112,6 +112,16 @@ func sessionsRun(args []string) int {
 	if len(args) == 0 {
 		args = []string{"open"}
 	}
+	if args[0] == "to-tern" {
+		o, e := parse(args[1:], "--apply", "")
+		if e != nil {
+			return usageError("sessions")
+		}
+		if e = sessionsToTern(o.pos, o.flag("--apply")); e != nil {
+			return fail("dots sessions to-tern", e)
+		}
+		return 0
+	}
 	o, e := parse(args[1:], "--json --all --auto --quiet --print-active", "")
 	if e != nil || !has(args[0], "open", "list", "save", "restore") {
 		return usageError("sessions")

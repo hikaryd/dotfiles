@@ -20,6 +20,7 @@ if [ -S "$onepass_sock" ]; then
       ;;
   esac
 fi
+if [ "${1:-}" = --shell ]; then shift; exec "$HOME/.local/bin/dots-nu" "$@"; fi
 if [ "$#" -gt 0 ]; then exec tmux "$@"; fi
 # Attach a live non-scratch session; restore saved snapshot on fresh server.
 pick_live() {

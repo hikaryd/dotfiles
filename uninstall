@@ -118,6 +118,20 @@ if [[ $DRY -eq 0 ]]; then
   done
 fi
 
+# Шелл Tern указывает на снятую ссылку; без отката настроек его терминалы не откроются.
+TERN_SETTINGS="$HOME/Library/Application Support/Tern/settings.json"
+if [[ -f $TERN_SETTINGS ]]; then
+  if [[ $DRY -eq 1 ]]; then dry "убрать настройки dots из $TERN_SETTINGS"; else
+    rc=0
+    python3 -I "$BASEDIR/scripts/tern-settings.py" --remove "$BASEDIR/config/tern/settings.json" "$TERN_SETTINGS" || rc=$?
+    case $rc in
+      0) ok "настройки dots убраны из Tern"; manifest "EDITED: $TERN_SETTINGS" ;;
+      3) ;;
+      *) warn "не удалось убрать настройки dots из $TERN_SETTINGS" ;;
+    esac
+  fi
+fi
+
 # ─── 2. плагины Yazi → бэкап ─────────────────────────────────────────
 step "Плагины Yazi"
 # после снятия симлинков в ~/.config/yazi остаются плагины ya pkg и state
