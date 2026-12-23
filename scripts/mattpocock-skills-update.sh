@@ -151,8 +151,6 @@ def main():
     script_path = pathlib.Path(os.environ["MATTPOCOCK_UPDATE_SCRIPT"]).resolve(strict=True)
     repo = script_path.parent.parent
     claude_script = repo / "scripts/claude-config.sh"
-    if not claude_script.is_file():
-        raise RuntimeError(f"Sync script not found under {repo}")
 
     home = pathlib.Path.home().resolve(strict=True)
     state_dir = home / ".local/state/dots"
@@ -221,6 +219,8 @@ def main():
                         cg_link.unlink()
 
         if claude_profile.is_dir() and not claude_profile.is_symlink():
+            if not claude_script.is_file():
+                raise RuntimeError(f"Sync script not found under {repo}")
             res = subprocess.run(
                 ["/bin/bash", str(claude_script)],
                 stdin=subprocess.DEVNULL,
@@ -231,6 +231,22 @@ def main():
             if res.returncode != 0:
                 detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
                 raise RuntimeError(f"claude-config.sh failed: {detail}")
+
+        anclav_bin = home / ".local/bin/anclav-work"
+        anclav_cfg = home / ".config/anclav-work/config.json"
+        if anclav_bin.is_file() and os.access(anclav_bin, os.X_OK) and anclav_cfg.is_file():
+            res = subprocess.run(
+                [str(anclav_bin), "sync-config", "--if-running"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            if res.returncode != 0:
+                detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
+                raise RuntimeError(f"anclav-work sync-config failed: {detail}")
+            if res.stderr.strip():
+                print(res.stderr.strip(), file=sys.stderr)
 
         write_private_json(state_path, {"commit": remote_sha, "skills": current_skills})
         extra = f", удалено: {len(removed)}" if removed else ""

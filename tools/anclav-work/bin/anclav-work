@@ -272,7 +272,10 @@ def spawn_daemon(cmd: list[str], pid_file: pathlib.Path, log_file: pathlib.Path,
 
 
 def vm_running(cfg: dict) -> bool:
-    r = run_anclav(cfg, "list", check=False, capture=True)
+    try:
+        r = run_anclav(cfg, "list", check=False, capture=True)
+    except FileNotFoundError:
+        return False
     for line in r.stdout.splitlines():
         parts = line.split()
         if parts and parts[0] == cfg["profile"] and "running" in line.lower():
@@ -809,7 +812,10 @@ def cmd_down(cfg: dict, stop_vm: bool = False) -> None:
     print("Bridges stopped." + (" VM stopped." if stop_vm else ""))
 
 
-def cmd_sync_config(cfg: dict, *, refresh_agy_auth: bool = False) -> None:
+def cmd_sync_config(cfg: dict, *, refresh_agy_auth: bool = False, if_running: bool = False) -> None:
+    if if_running and not vm_running(cfg):
+        print(f"Profile '{cfg['profile']}' is stopped; skipping guest config sync.")
+        return
     cmd_up(cfg)
     base_cmd, guest_user = ssh_base_cmd(cfg)
     sync_into_guest(cfg, base_cmd, guest_user, env=anclav_env(cfg), refresh_agy_auth=refresh_agy_auth)
@@ -2302,7 +2308,7 @@ else
 fi
 
 echo "=== 7. Guest runtimes & Claude Code ==="
-for bin_check in "claude --version" "python3 --version" "uv --version" "node --version" "go version" "cargo --version" "kubectl version --client" "podman --version"; do
+for bin_check in "claude --version" "cs --version" "python3 --version" "uv --version" "ruff --version" "node --version" "go version" "cargo --version" "fd --version" "gh --version" "kubectl version --client" "podman --version"; do
   name="${{bin_check%% *}}"
   if ! raw="$($bin_check 2>&1)"; then
     echo "  $name: MISSING"
@@ -2312,6 +2318,70 @@ for bin_check in "claude --version" "python3 --version" "uv --version" "node --v
   out="$(printf '%s\\n' "$raw" | head -n 1)"
   printf "  %-8s %s\\n" "$name:" "$out"
 done
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+if [ "$NODE_MAJOR" -lt 24 ]; then
+  echo "  FAIL: Node.js >= 24 required for context-mode (found v$NODE_MAJOR)"
+  FAIL=1
+fi
+python3 - <<'PY' || FAIL=1
+import json, os, pathlib, sys
+s_path = pathlib.Path.home() / ".claude/settings.json"
+if not s_path.is_file():
+    print("  statusLine: MISSING settings.json")
+    sys.exit(1)
+data = json.loads(s_path.read_text(encoding="utf-8"))
+sl = data.get("statusLine")
+cmd = sl.get("command") if isinstance(sl, dict) else None
+if not isinstance(cmd, str) or not cmd or not os.access(cmd, os.X_OK):
+    print(f"  statusLine: FAIL ({{sl!r}})")
+    sys.exit(1)
+print(f"  statusLine: OK ({{cmd}})")
+PY
+CM_CLI="$(python3 - <<'PY'
+import json, pathlib, sys
+plugins_dir = pathlib.Path.home() / ".claude/plugins"
+p = plugins_dir / "installed_plugins.json"
+if not p.is_file():
+    print("MISSING installed_plugins.json", file=sys.stderr)
+    sys.exit(1)
+try:
+    data = json.loads(p.read_text(encoding="utf-8"))
+except ValueError as exc:
+    print(f"INVALID installed_plugins.json ({{exc}})", file=sys.stderr)
+    sys.exit(1)
+plugins = data.get("plugins") if isinstance(data, dict) else None
+if not isinstance(plugins, dict):
+    print("INVALID installed_plugins.json (missing plugins object)", file=sys.stderr)
+    sys.exit(1)
+recs = plugins.get("context-mode@context-mode")
+if isinstance(recs, list):
+    plugins_root = plugins_dir.resolve()
+    for r in recs:
+        ip = r.get("installPath") if isinstance(r, dict) else None
+        if isinstance(ip, str) and ip and pathlib.Path(ip).is_absolute():
+            cand = pathlib.Path(ip) / "cli.mjs"
+            try:
+                resolved = cand.resolve(strict=True)
+            except OSError:
+                continue
+            if resolved.is_file() and resolved.is_relative_to(plugins_root):
+                print(resolved)
+                sys.exit(0)
+print("NOT INSTALLED (context-mode@context-mode missing cli.mjs)", file=sys.stderr)
+sys.exit(1)
+PY
+)" || CM_CLI=""
+if [ -n "$CM_CLI" ]; then
+  if node "$CM_CLI" doctor --agents claude-code >/dev/null 2>&1; then
+    echo "  context-mode: OK"
+  else
+    echo "  context-mode: FAIL ($(node "$CM_CLI" doctor --agents claude-code 2>&1 | head -n 1))"
+    FAIL=1
+  fi
+else
+  echo "  context-mode: FAIL (plugin missing or installed_plugins.json invalid)"
+  FAIL=1
+fi
 {agy_verify_block}
 exit $FAIL
 """
@@ -2422,6 +2492,7 @@ def main() -> int:
     sub.add_parser("provision")
     p_sync = sub.add_parser("sync-config")
     p_sync.add_argument("--refresh-agy-auth", action="store_true")
+    p_sync.add_argument("--if-running", action="store_true")
     sub.add_parser("verify")
     sub.add_parser("projects")
     p_sh = sub.add_parser("shell")
@@ -2475,7 +2546,7 @@ def main() -> int:
     elif ns.cmd == "provision":
         cmd_provision(cfg)
     elif ns.cmd == "sync-config":
-        cmd_sync_config(cfg, refresh_agy_auth=ns.refresh_agy_auth)
+        cmd_sync_config(cfg, refresh_agy_auth=ns.refresh_agy_auth, if_running=ns.if_running)
     elif ns.cmd == "verify":
         return cmd_verify(cfg)
     elif ns.cmd == "projects":

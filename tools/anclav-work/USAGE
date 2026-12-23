@@ -24,8 +24,8 @@ anclav-work: изолированная Debian 13 microVM для Claude Code и 
   anclav-work projects               список подключённых папок
   anclav-work import-sessions [dir|--all] [--session UUID] [--with-memory] [--force]
                                      перенести сессии Claude Code из claude-guard / ~/.claude в VM
-  anclav-work sync-config [--refresh-agy-auth]
-                                     обновить git/SSH/MCP/правила/скиллы/профили agy и туннели в VM
+  anclav-work sync-config [--refresh-agy-auth] [--if-running]
+                                     обновить git/SSH/MCP/правила/команды/скиллы/статусбар/профили agy и туннели в VM
   anclav-work status | verify        статус и сквозная проверка изоляции/прокси/Git/MCP
   anclav-work down [--vm]            остановить мосты (с --vm также остановить VM)
 

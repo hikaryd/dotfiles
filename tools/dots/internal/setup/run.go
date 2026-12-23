@@ -12,7 +12,7 @@ func Run(root string, args []string) int {
 		return 2
 	}
 	if args[0] == "--help" || args[0] == "-h" || len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
-		fmt.Println("Использование: dots-tools setup jevgrep-apply|claude-statusbar-preflight|claude-statusbar-apply|tinycast-hotkey|managed-links [args]")
+		fmt.Println("Использование: dots-tools setup claude-statusbar-preflight|claude-statusbar-apply|tinycast-hotkey|managed-links [args]")
 		return 0
 	}
 	if args[0] != "managed-links" && len(args) != 1 {
@@ -25,8 +25,6 @@ func Run(root string, args []string) int {
 	}
 	var err error
 	switch args[0] {
-	case "jevgrep-apply":
-		err = jevgrepApply(root)
 	case "claude-statusbar-apply":
 		err = claudeStatusbarApply()
 	case "claude-statusbar-preflight":

@@ -14,11 +14,16 @@ sudo apt-get update -qq
 sudo apt-get install -y -qq --no-install-recommends \
   ca-certificates curl git gnupg jq make pkg-config \
   build-essential libssl-dev libffi-dev \
-  ripgrep fd-find tmux unzip xz-utils \
+  ripgrep fd-find bat eza git-delta gh tmux unzip xz-utils \
   python3 python3-venv python3-pip \
   sqlite3 postgresql-client redis-tools \
   podman podman-docker podman-compose passt slirp4netns fuse-overlayfs uidmap dbus-user-session \
   postgresql redis-server
+
+mkdir -p -m 700 "$HOME/.local/bin"
+[ -x /usr/bin/fdfind ] && ln -sfn /usr/bin/fdfind "$HOME/.local/bin/fd"
+[ -x /usr/bin/batcat ] && ln -sfn /usr/bin/batcat "$HOME/.local/bin/bat"
+[ -x /usr/bin/python3 ] && ln -sfn /usr/bin/python3 "$HOME/.local/bin/python"
 
 sudo touch /etc/containers/nodocker
 mkdir -p "$HOME/.config/containers"
@@ -31,19 +36,22 @@ sudo loginctl enable-linger "$(whoami)" 2>/dev/null || true
 systemctl --user enable --now podman.socket 2>/dev/null || true
 sudo systemctl disable --now postgresql redis-server 2>/dev/null || true
 
-log "Installing uv"
+log "Installing uv & ruff"
 if ! command -v uv >/dev/null 2>&1; then
   curl -fsSL https://astral.sh/uv/install.sh | sh
 fi
+if ! command -v ruff >/dev/null 2>&1; then
+  uv tool install ruff
+fi
 
-log "Installing Node.js 22 LTS"
-if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 22 ]; then
-  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+log "Installing Node.js 24 LTS"
+if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 24 ]; then
+  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
   sudo apt-get install -y -qq nodejs
 fi
 
 log "Installing Go"
-GO_VER="1.24.2"
+GO_VER="1.27.5"
 if ! command -v go >/dev/null 2>&1 || ! go version | grep -q "go${GO_VER}"; then
   curl -fsSL "https://go.dev/dl/go${GO_VER}.linux-${ARCH}.tar.gz" -o /tmp/go.tgz
   sudo rm -rf /usr/local/go
@@ -77,7 +85,7 @@ SERENA_DIR="$HOME/.local/share/serena"
 mkdir -p "$SERENA_DIR"
 if [ ! -x "$SERENA_DIR/venv/bin/serena" ]; then
   uv venv --clear --python 3.12 "$SERENA_DIR/venv"
-  uv pip install --python "$SERENA_DIR/venv/bin/python" "serena-agent @ git+https://github.com/oraios/serena.git"
+  uv pip install --python "$SERENA_DIR/venv/bin/python" "serena-agent==2.1.0"
 fi
 
 log "Installing Antigravity CLI (agy) natively inside VM"
@@ -163,11 +171,82 @@ PY
   )
 fi
 
+log "Installing Claude Status Bar (cs) natively inside VM"
+CS_DIR="$HOME/.local/share/claude-statusbar"
+mkdir -p -m 700 "$CS_DIR"
+if [ ! -x "$CS_DIR/venv/bin/cs" ]; then
+  (
+    umask 077
+    uv venv --clear --python 3.12 "$CS_DIR/venv"
+    uv pip install --python "$CS_DIR/venv/bin/python" "claude-statusbar"
+  )
+fi
+mkdir -p -m 700 "$HOME/.local/bin"
+for cs_cmd in cs claude-statusbar cstatus; do
+  if [ -x "$CS_DIR/venv/bin/$cs_cmd" ]; then
+    chmod 700 "$CS_DIR/venv/bin/$cs_cmd"
+    ln -sfn "$CS_DIR/venv/bin/$cs_cmd" "$HOME/.local/bin/$cs_cmd"
+  fi
+done
+mkdir -p -m 700 "$HOME/.claude"
+CLAUDE_CONFIG_DIR="$HOME/.claude" "$HOME/.local/bin/cs" --setup --inline
+"$HOME/.local/bin/cs" config set auto_upgrade false
+"$HOME/.local/bin/cs" daemon uninstall >/dev/null 2>&1 || true
+"$HOME/.local/bin/cs" daemon stop >/dev/null 2>&1 || true
+
+log "Ensuring Claude Code plugins (context-mode & LSP)"
+python3 - "$CLAUDE_BIN" "$HOME/.claude/plugins" <<'PY'
+import json, pathlib, subprocess, sys
+
+claude_bin = sys.argv[1]
+plugins_dir = pathlib.Path(sys.argv[2])
+
+def read_json(path):
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+installed = read_json(plugins_dir / "installed_plugins.json").get("plugins")
+installed = installed if isinstance(installed, dict) else {}
+marketplaces = read_json(plugins_dir / "known_marketplaces.json")
+
+def is_installed(pid):
+    recs = installed.get(pid)
+    return isinstance(recs, list) and any(isinstance(r, dict) and r.get("scope") == "user" for r in recs)
+
+def run_best_effort(args):
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode != 0:
+        msg = (r.stderr or r.stdout).strip().splitlines()
+        tail = msg[-1] if msg else f"exit {r.returncode}"
+        print(f"Warning: {' '.join(args)} failed: {tail}", file=sys.stderr)
+        return False
+    return True
+
+if not is_installed("context-mode@context-mode"):
+    if "context-mode" not in marketplaces:
+        run_best_effort([claude_bin, "plugin", "marketplace", "add", "mksglu/context-mode"])
+    run_best_effort([claude_bin, "plugin", "install", "context-mode@context-mode"])
+
+for lsp_plugin in (
+    "gopls-lsp@claude-plugins-official",
+    "typescript-lsp@claude-plugins-official",
+    "rust-analyzer-lsp@claude-plugins-official",
+):
+    if not is_installed(lsp_plugin):
+        run_best_effort([claude_bin, "plugin", "install", lsp_plugin])
+PY
+
 log "Configuring shell environment (~/.bashrc and ~/.profile)"
 MARKER="# >>> anclav-work env >>>"
 END_MARKER="# <<< anclav-work env <<<"
 ENV_BLOCK="$MARKER
 export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:/usr/local/go/bin:\$HOME/go/bin:\$PATH\"
+export COLORTERM=\"\${COLORTERM:-truecolor}\"
 if [ -S \"\$HOME/.ssh/git-agent.sock\" ]; then
   export SSH_AUTH_SOCK=\"\$HOME/.ssh/git-agent.sock\"
 fi
@@ -198,11 +277,16 @@ done
 log "Checking versions"
 echo "python3: $(python3 --version)"
 echo "uv:      $(uv --version)"
+echo "ruff:    $(ruff --version)"
 echo "node:    $(node --version)"
 echo "go:      $(go version)"
 echo "cargo:   $(cargo --version)"
+echo "fd:      $(fd --version)"
+echo "gh:      $(gh --version | head -n 1)"
 echo "podman:  $(podman --version)"
 echo "kubectl: $(kubectl version --client 2>&1 | head -n 1)"
 echo "serena:  $($SERENA_DIR/venv/bin/serena --help 2>&1 | head -n 1 || true)"
+echo "claude:  $($CLAUDE_BIN --version 2>&1 | head -n 1 || true)"
+echo "cs:      $($HOME/.local/bin/cs --version 2>&1 | head -n 1 || true)"
 echo "agy:     $($AGY_BIN --version 2>&1 | head -n 1 || true)"
 log "Guest provisioning complete"

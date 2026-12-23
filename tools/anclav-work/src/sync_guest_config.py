@@ -25,6 +25,14 @@ import unicodedata
 
 SKILL_SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".ruff_cache"}
 SKILL_SKIP_FILES = {".DS_Store"}
+CS_MANAGED_COMMANDS = frozenset({
+    "statusbar.md",
+    "statusbar-doctor.md",
+    "statusbar-preview.md",
+    "statusbar-style.md",
+    "statusbar-reset.md",
+})
+CS_MANAGED_SKILLS = frozenset({"claude-statusbar"})
 AGY_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 AGY_RESERVED_PROFILES = {"agy", "agy-profile", "agy-copy-auth", "lagy1", "lagy2"}
 AGY_KEYCHAIN_SERVICE = "gemini"
@@ -845,16 +853,87 @@ def build_guest_mcps(cfg: dict, guest_home: str) -> dict:
     return mcps
 
 
-def _pack_skill_tree(tar: tarfile.TarFile, skills_dir: pathlib.Path, arc_prefix: str) -> None:
+def load_claude_statusbar_config(real_home: pathlib.Path) -> dict:
+    cfg: dict = {"ui_version": 3}
+    raw = _read_owned_regular_bytes(real_home / ".claude/claude-statusbar.json", max_bytes=64 * 1024)
+    if raw is not None:
+        try:
+            loaded = json.loads(raw.decode("utf-8"))
+            if isinstance(loaded, dict):
+                cfg = loaded
+        except (UnicodeDecodeError, ValueError):
+            pass
+    cfg["auto_upgrade"] = False
+    return cfg
+
+
+def _add_skill_file_to_tar(
+    tar: tarfile.TarFile,
+    resolved: pathlib.Path,
+    st: os.stat_result,
+    arc: pathlib.Path,
+    *,
+    real_home: pathlib.Path | None = None,
+    guest_home: str | None = None,
+) -> None:
+    if (
+        resolved.suffix.lower() == ".md"
+        and real_home is not None
+        and guest_home
+        and st.st_size <= 1024 * 1024
+    ):
+        try:
+            raw = resolved.read_bytes()
+            text = raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            pass
+        else:
+            rewritten = text
+            for sub in ("/.agents/skills/", "/.claude/skills/"):
+                old_prefix = f"{real_home}{sub}"
+                if old_prefix in rewritten:
+                    rewritten = rewritten.replace(old_prefix, f"{guest_home}{sub}")
+            if rewritten != text:
+                data = rewritten.encode("utf-8")
+                ti = tarfile.TarInfo(name=str(arc))
+                ti.size = len(data)
+                ti.mode = st.st_mode & 0o755 or 0o644
+                ti.mtime = int(st.st_mtime)
+                tar.addfile(ti, io.BytesIO(data))
+                return
+    tar.add(resolved, arcname=str(arc))
+
+
+def _pack_skill_tree(
+    tar: tarfile.TarFile,
+    skills_dir: pathlib.Path,
+    arc_prefix: str,
+    *,
+    seen_names: set[str] | None = None,
+    skip_names: frozenset[str] = frozenset(),
+    real_home: pathlib.Path | None = None,
+    guest_home: str | None = None,
+    allowed_home_root: pathlib.Path | None = None,
+    require_owner_uid: int | None = None,
+) -> list[str]:
     if not skills_dir.is_dir():
-        return
+        return []
+    packed: list[str] = []
     for entry in sorted(skills_dir.iterdir()):
-        if entry.name.startswith(".") or not (entry / "SKILL.md").is_file():
+        if entry.name.startswith(".") or entry.name in skip_names:
+            continue
+        if seen_names is not None and entry.name in seen_names:
+            continue
+        if not (entry / "SKILL.md").is_file():
             continue
         try:
             skill_root = entry.resolve(strict=True)
             root_st = skill_root.stat()
         except OSError:
+            continue
+        if allowed_home_root is not None and not skill_root.is_relative_to(allowed_home_root):
+            continue
+        if require_owner_uid is not None and root_st.st_uid != require_owner_uid:
             continue
 
         def walk_skill(cur: pathlib.Path, rel: pathlib.Path, ancestors: frozenset[tuple[int, int]]) -> None:
@@ -882,21 +961,39 @@ def _pack_skill_tree(tar: tarfile.TarFile, skills_dir: pathlib.Path, arc_prefix:
                     walk_skill(child, rel / name, ancestors | {dev_ino})
                 elif resolved.is_file():
                     arc = pathlib.Path(arc_prefix) / entry.name / rel / name
-                    tar.add(resolved, arcname=str(arc))
+                    _add_skill_file_to_tar(
+                        tar,
+                        resolved,
+                        st,
+                        arc,
+                        real_home=real_home,
+                        guest_home=guest_home,
+                    )
 
         walk_skill(skill_root, pathlib.Path("."), frozenset({(root_st.st_dev, root_st.st_ino)}))
+        packed.append(entry.name)
+        if seen_names is not None:
+            seen_names.add(entry.name)
+    return sorted(packed)
 
 
-def make_assets_tar(dots_dir: pathlib.Path, real_home: pathlib.Path) -> bytes:
-    """Packs rules, agents, and skills while blocking symlink escapes outside each source root and cycles."""
+def make_assets_tar(
+    dots_dir: pathlib.Path,
+    real_home: pathlib.Path,
+    guest_home: str,
+) -> tuple[bytes, dict[str, list[str]]]:
+    """Packs rules, agents, commands, and skills while blocking symlink escapes and cycles."""
     buf = io.BytesIO()
     dots_resolved = dots_dir.resolve() if dots_dir.exists() else dots_dir
     home_resolved = real_home.resolve() if real_home.exists() else real_home
     uid = os.getuid()
+    seen_rules: set[str] = set()
+    seen_agents: set[str] = set()
+    seen_commands: set[str] = set()
+    seen_skills: set[str] = set()
     with tarfile.open(fileobj=buf, mode="w:gz", dereference=True) as tar:
         claude_cfg = dots_dir / "config/claude"
-        seen_rules: set[str] = set()
-        for kind in ("rules", "agents"):
+        for kind, seen_set in (("rules", seen_rules), ("agents", seen_agents)):
             src_dir = claude_cfg / kind
             if src_dir.is_dir():
                 for f in sorted(src_dir.glob("*.md")):
@@ -906,24 +1003,61 @@ def make_assets_tar(dots_dir: pathlib.Path, real_home: pathlib.Path) -> bytes:
                         continue
                     if resolved.is_file() and resolved.is_relative_to(dots_resolved):
                         tar.add(resolved, arcname=f"{kind}/{f.name}")
-                        if kind == "rules":
-                            seen_rules.add(f.name)
-        # Also include user-local private rules (~/.claude/rules) owned by the user.
-        local_rules = real_home / ".claude/rules"
-        if local_rules.is_dir() and not local_rules.is_symlink():
-            for f in sorted(local_rules.glob("*.md")):
-                if f.name in seen_rules or f.is_symlink():
-                    continue
-                try:
-                    resolved = f.resolve(strict=True)
-                    st = resolved.stat()
-                except OSError:
-                    continue
-                if resolved.is_file() and resolved.is_relative_to(home_resolved) and st.st_uid == uid:
-                    tar.add(resolved, arcname=f"rules/{f.name}")
-        _pack_skill_tree(tar, real_home / ".agents/skills", "skills")
-        _pack_skill_tree(tar, real_home / ".gemini/config/skills", "gemini_skills")
-    return buf.getvalue()
+                        seen_set.add(f.name)
+        # Include user-local private rules, agents, and commands (~/.claude/*) owned by the user.
+        for kind, seen_set, skip_names in (
+            ("rules", seen_rules, frozenset()),
+            ("agents", seen_agents, frozenset()),
+            ("commands", seen_commands, CS_MANAGED_COMMANDS),
+        ):
+            local_dir = real_home / ".claude" / kind
+            if local_dir.is_dir() and not local_dir.is_symlink():
+                for f in sorted(local_dir.glob("*.md")):
+                    if f.name in seen_set or f.name in skip_names or f.is_symlink():
+                        continue
+                    try:
+                        resolved = f.resolve(strict=True)
+                        st = resolved.stat()
+                    except OSError:
+                        continue
+                    if resolved.is_file() and resolved.is_relative_to(home_resolved) and st.st_uid == uid:
+                        tar.add(resolved, arcname=f"{kind}/{f.name}")
+                        seen_set.add(f.name)
+        _pack_skill_tree(
+            tar,
+            real_home / ".agents/skills",
+            "skills",
+            seen_names=seen_skills,
+            skip_names=CS_MANAGED_SKILLS,
+            real_home=real_home,
+            guest_home=guest_home,
+        )
+        _pack_skill_tree(
+            tar,
+            real_home / ".claude/skills",
+            "skills",
+            seen_names=seen_skills,
+            skip_names=CS_MANAGED_SKILLS,
+            real_home=real_home,
+            guest_home=guest_home,
+            allowed_home_root=home_resolved,
+            require_owner_uid=uid,
+        )
+        seen_gskills = _pack_skill_tree(
+            tar,
+            real_home / ".gemini/config/skills",
+            "gemini_skills",
+            real_home=real_home,
+            guest_home=guest_home,
+        )
+    manifest = {
+        "rules": sorted(seen_rules),
+        "agents": sorted(seen_agents),
+        "commands": sorted(seen_commands),
+        "skills": sorted(seen_skills),
+        "gemini_skills": sorted(seen_gskills),
+    }
+    return buf.getvalue(), manifest
 
 
 def _read_owned_regular_bytes(path: pathlib.Path, max_bytes: int = 256 * 1024) -> bytes | None:
@@ -1771,8 +1905,40 @@ if payload.get("git_ignore") is not None:
 elif git_ignore_path.exists() and not git_ignore_path.is_symlink():
     git_ignore_path.unlink(missing_ok=True)
 
+def ensure_safe_dir(path: pathlib.Path, mode: int = 0o700) -> None:
+    rel = path.relative_to(home)
+    cur_path = home
+    parts = rel.parts
+    for idx, part in enumerate(parts):
+        cur_path = cur_path / part
+        step_mode = mode if idx == len(parts) - 1 else 0o700
+        try:
+            info = cur_path.lstat()
+        except FileNotFoundError:
+            cur_path.mkdir(mode=step_mode)
+            info = cur_path.lstat()
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError(f"Unsafe directory: {cur_path}")
+        if idx == len(parts) - 1:
+            cur_perm = info.st_mode & 0o777
+            tight = cur_perm & mode
+            if tight != cur_perm:
+                os.chmod(cur_path, tight)
+
+def is_safe_existing_dir(path: pathlib.Path) -> bool:
+    cur_path = home
+    for part in path.relative_to(home).parts:
+        cur_path = cur_path / part
+        try:
+            info = cur_path.lstat()
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError(f"Unsafe directory: {cur_path}")
+    return True
+
 claude_dir = home / ".claude"
-claude_dir.mkdir(mode=0o700, exist_ok=True)
+ensure_safe_dir(claude_dir, 0o700)
 settings_path = claude_dir / "settings.json"
 current_settings = load_json_dict(settings_path, strict=True)
 
@@ -1786,6 +1952,37 @@ def deep_merge(dst, src, path=()):
             dst[k] = v
 
 deep_merge(current_settings, payload["claude_settings"])
+
+cs_bin = home / ".local/bin/cs"
+try:
+    cs_resolved = cs_bin.resolve(strict=True)
+    cs_st = cs_resolved.stat()
+    cs_ok = (
+        stat.S_ISREG(cs_st.st_mode)
+        and cs_st.st_uid == os.getuid()
+        and not (cs_st.st_mode & 0o022)
+        and cs_resolved.is_relative_to(home.resolve())
+        and os.access(cs_resolved, os.X_OK)
+    )
+except OSError:
+    cs_ok = False
+if cs_ok:
+    current_settings["statusLine"] = {
+        "type": "command",
+        "command": str(cs_bin),
+        "refreshInterval": 5,
+    }
+    cs_cfg_path = claude_dir / "claude-statusbar.json"
+    cur_cs_cfg = load_json_dict(cs_cfg_path, strict=False) if cs_cfg_path.exists() else None
+    if not isinstance(cur_cs_cfg, dict):
+        cur_cs_cfg = {}
+    cs_seed = payload.get("claude_statusbar_cfg")
+    if isinstance(cs_seed, dict):
+        for k, v in cs_seed.items():
+            cur_cs_cfg.setdefault(k, v)
+    cur_cs_cfg["auto_upgrade"] = False
+    atomic_write(cs_cfg_path, json.dumps(cur_cs_cfg, indent=2, ensure_ascii=False) + "\n", 0o600)
+
 atomic_write(settings_path, json.dumps(current_settings, indent=2, ensure_ascii=False) + "\n", 0o600)
 
 claude_json_path = home / ".claude.json"
@@ -1850,27 +2047,161 @@ if agy_data is not None:
             agy_mcp[name] = entry
     atomic_write(agy_path, json.dumps(agy_data, indent=2, ensure_ascii=False) + "\n", 0o600)
 
+CS_MANAGED_COMMANDS = frozenset({
+    "statusbar.md", "statusbar-doctor.md", "statusbar-preview.md",
+    "statusbar-style.md", "statusbar-reset.md",
+})
+CS_MANAGED_SKILLS = frozenset({"claude-statusbar"})
+
+def is_safe_asset_name(name) -> bool:
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and not name.startswith(".")
+        and "/" not in name
+        and "\\" not in name
+        and name not in (".", "..")
+    )
+
+def list_existing_entries(directory: pathlib.Path, *, md_only: bool = False, exclude: frozenset = frozenset()) -> set[str]:
+    if not is_safe_existing_dir(directory):
+        return set()
+    out = set()
+    for p in directory.iterdir():
+        if not is_safe_asset_name(p.name) or p.name in exclude:
+            continue
+        if md_only and not p.name.endswith(".md"):
+            continue
+        out.add(p.name)
+    return out
+
+MANIFEST_KINDS = ("rules", "agents", "commands", "skills", "gemini_skills")
+manifest_path = claude_dir / ".anclav-synced-assets.json"
+prev_manifest = None
+try:
+    minfo = manifest_path.lstat()
+except FileNotFoundError:
+    minfo = None
+if minfo is not None:
+    if stat.S_ISLNK(minfo.st_mode) or not stat.S_ISREG(minfo.st_mode) or minfo.st_uid != os.getuid():
+        raise RuntimeError(f"Unsafe manifest file: {manifest_path}")
+    if not manifest_path.read_text(encoding="utf-8").strip():
+        raise RuntimeError(f"Empty manifest file: {manifest_path}")
+    loaded_m = load_json_dict(manifest_path, strict=True)
+    if set(loaded_m.keys()) != set(MANIFEST_KINDS):
+        raise RuntimeError(f"Malformed manifest keys in {manifest_path}")
+    for mk in MANIFEST_KINDS:
+        mv = loaded_m.get(mk)
+        if not isinstance(mv, list) or not all(is_safe_asset_name(n) for n in mv):
+            raise RuntimeError(f"Malformed manifest entry {mk!r} in {manifest_path}")
+    prev_manifest = loaded_m
+
+cur_manifest = payload.get("assets_manifest") or {}
+cur_sets = {
+    k: {n for n in (cur_manifest.get(k) or []) if is_safe_asset_name(n)}
+    for k in MANIFEST_KINDS
+}
+if prev_manifest is not None:
+    prev_sets = {
+        k: set(prev_manifest[k])
+        for k in MANIFEST_KINDS
+    }
+else:
+    prev_sets = {
+        "rules": list_existing_entries(claude_dir / "rules", md_only=True),
+        "agents": list_existing_entries(claude_dir / "agents", md_only=True),
+        "commands": set(),
+        "skills": list_existing_entries(claude_dir / "skills", exclude=CS_MANAGED_SKILLS),
+        "gemini_skills": list_existing_entries(home / ".gemini/config/skills"),
+    }
+
 tar_bytes = base64.b64decode(payload["assets_tar_b64"])
-claude_members = []
+flat_files = {"rules": {}, "agents": {}, "commands": {}}
+skill_members = []
 gemini_skill_members = []
 with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tar:
     for m in tar.getmembers():
-        if m.name.startswith(("rules/", "agents/", "skills/")):
-            claude_members.append(m)
-        elif m.name.startswith("gemini_skills/"):
-            rel = m.name[len("gemini_skills/"):]
-            if rel and not rel.startswith("/") and ".." not in pathlib.PurePosixPath(rel).parts:
-                m.name = rel
-                gemini_skill_members.append(m)
-    if claude_members:
-        tar.extractall(path=claude_dir, members=claude_members, filter="data")
-    if gemini_skill_members:
-        gskills_dir = home / ".gemini/config/skills"
-        gskills_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tar.extractall(path=gskills_dir, members=gemini_skill_members, filter="data")
+        if not m.isfile():
+            continue
+        parts = pathlib.PurePosixPath(m.name).parts
+        if len(parts) < 2 or parts[0].startswith("/") or ".." in parts or "." in parts:
+            continue
+        top = parts[0]
+        if top in ("rules", "agents", "commands") and len(parts) == 2 and is_safe_asset_name(parts[1]):
+            if top == "commands" and parts[1] in CS_MANAGED_COMMANDS:
+                continue
+            fobj = tar.extractfile(m)
+            if fobj is not None:
+                flat_files[top][parts[1]] = fobj.read()
+        elif top == "skills" and is_safe_asset_name(parts[1]) and parts[1] not in CS_MANAGED_SKILLS:
+            m.name = "/".join(parts[1:])
+            skill_members.append(m)
+        elif top == "gemini_skills" and is_safe_asset_name(parts[1]):
+            m.name = "/".join(parts[1:])
+            gemini_skill_members.append(m)
+
+    for kind, protected in (("rules", frozenset()), ("agents", frozenset()), ("commands", CS_MANAGED_COMMANDS)):
+        dst_dir = claude_dir / kind
+        to_prune = (prev_sets[kind] - cur_sets[kind]) - protected
+        if flat_files[kind] or to_prune:
+            ensure_safe_dir(dst_dir, 0o700)
+        for fname, content in flat_files[kind].items():
+            atomic_write_bytes(dst_dir / fname, content, 0o600)
+        for stale in sorted(to_prune):
+            target = dst_dir / stale
+            if target.is_symlink() or target.is_file():
+                target.unlink(missing_ok=True)
+
+    for kind, dst_dir, members, protected in (
+        ("skills", claude_dir / "skills", skill_members, CS_MANAGED_SKILLS),
+        ("gemini_skills", home / ".gemini/config/skills", gemini_skill_members, frozenset()),
+    ):
+        to_prune = (prev_sets[kind] - cur_sets[kind]) - protected
+        if kind == "skills" or members or to_prune:
+            ensure_safe_dir(dst_dir, 0o700)
+        if members:
+            stage = pathlib.Path(tempfile.mkdtemp(prefix=f".anclav-{kind}-stage.", dir=str(dst_dir)))
+            try:
+                os.chmod(stage, 0o700)
+                tar.extractall(path=stage, members=members, filter="data")
+                for sname in sorted(cur_sets[kind] - protected):
+                    staged = stage / sname
+                    if not staged.is_dir():
+                        continue
+                    target = dst_dir / sname
+                    backup = None
+                    if target.is_symlink() or target.is_file():
+                        target.unlink()
+                    elif target.is_dir():
+                        backup = pathlib.Path(tempfile.mkdtemp(prefix=f".anclav-{sname}.bak.", dir=str(dst_dir)))
+                        backup.rmdir()
+                        target.rename(backup)
+                    try:
+                        staged.rename(target)
+                    except BaseException:
+                        if backup is not None and backup.exists() and not target.exists():
+                            backup.rename(target)
+                        raise
+                    if backup is not None and backup.exists():
+                        shutil.rmtree(backup)
+            finally:
+                if stage.exists():
+                    shutil.rmtree(stage)
+        for stale in sorted(to_prune):
+            target = dst_dir / stale
+            if target.is_symlink() or target.is_file():
+                target.unlink(missing_ok=True)
+            elif target.is_dir():
+                shutil.rmtree(target)
+
+atomic_write(
+    manifest_path,
+    json.dumps({k: sorted(v) for k, v in cur_sets.items()}, indent=2, ensure_ascii=False) + "\n",
+    0o600,
+)
 
 agents_dir = home / ".agents"
-agents_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+ensure_safe_dir(agents_dir, 0o700)
 agents_skills = agents_dir / "skills"
 claude_skills = claude_dir / "skills"
 if claude_skills.is_dir():
@@ -1895,16 +2226,6 @@ elif xclip_path.is_file() and not xclip_path.is_symlink():
         head = b""
     if b"# anclav-work managed xclip shim" in head:
         xclip_path.unlink(missing_ok=True)
-
-def ensure_safe_dir(path: pathlib.Path, mode: int = 0o700) -> None:
-    path.mkdir(parents=True, exist_ok=True, mode=mode)
-    info = path.lstat()
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-        raise RuntimeError(f"Unsafe directory: {path}")
-    cur = info.st_mode & 0o777
-    tight = cur & mode
-    if tight != cur:
-        os.chmod(path, tight)
 
 def sync_dir_symlinks(src_dir: pathlib.Path, dst_dir: pathlib.Path, skip_fn) -> None:
     try:
@@ -2177,11 +2498,13 @@ def sync_into_guest(
     git_ignore = load_global_gitignore(dots_dir, real_home)
     gitconfig, git_personal = build_guest_gitconfig(cfg, real_home, has_global_ignore=git_ignore is not None)
     claude_settings = load_claude_settings(dots_dir)
+    claude_statusbar_cfg = load_claude_statusbar_config(real_home)
     guest_mcps = build_guest_mcps(cfg, guest_home)
     disabled_mcps = [e["name"] for e in cfg.get("mcps", []) if not e.get("enabled", True)]
     agy_payload = build_agy_sync_payload(cfg, dots_dir, real_home, guest_home, refresh_auth=refresh_agy_auth)
 
-    tar_b64 = base64.b64encode(make_assets_tar(dots_dir, real_home)).decode("ascii")
+    assets_tar, assets_manifest = make_assets_tar(dots_dir, real_home, guest_home)
+    tar_b64 = base64.b64encode(assets_tar).decode("ascii")
     payload = {
         "ssh_config": ssh_config,
         "ssh_pub_files": ssh_bundle["pub_files"],
@@ -2191,9 +2514,11 @@ def sync_into_guest(
         "git_personal": git_personal,
         "git_ignore": git_ignore,
         "claude_settings": claude_settings,
+        "claude_statusbar_cfg": claude_statusbar_cfg,
         "guest_mcps": guest_mcps,
         "disabled_mcps": disabled_mcps,
         "assets_tar_b64": tar_b64,
+        "assets_manifest": assets_manifest,
         "xclip_shim": GUEST_XCLIP_SHIM if cfg.get("clipboard_image_bridge", True) else None,
         "agy": agy_payload,
         "agy_profile_vm_script": GUEST_AGY_PROFILE_VM,

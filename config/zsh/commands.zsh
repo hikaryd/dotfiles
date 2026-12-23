@@ -76,6 +76,6 @@ export FZF_DEFAULT_OPTS=" \
   --border='rounded' --preview-window='border-rounded' \
   --prompt='> ' --marker='>' --pointer='›' --separator='─' --scrollbar='│'"
 
-# Общий локальный VLESS-прокси (xray) для Jevgrep и Spotifast.
+# Общий локальный VLESS-прокси (xray) для Spotifast.
 [[ -f "$DOTS_ROOT/config/shell/local-proxy.sh" ]] && source "$DOTS_ROOT/config/shell/local-proxy.sh"
 source "$DOTS_ROOT/config/shell/claude-guard.sh"

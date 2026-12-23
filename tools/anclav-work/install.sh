@@ -31,6 +31,15 @@ for f in anclav-work aclaude ashell abrowser agy1 agy2; do
   ln -sfn "$DATA_DIR/bin/$f" "$BIN_DIR/$f"
 done
 
+CLAUDE_LINK="$BIN_DIR/claude"
+if [[ ! -e "$CLAUDE_LINK" && ! -L "$CLAUDE_LINK" ]]; then
+  ln -s "$DATA_DIR/bin/aclaude" "$CLAUDE_LINK"
+elif [[ -L "$CLAUDE_LINK" && "$(readlink "$CLAUDE_LINK")" == "$DATA_DIR/bin/aclaude" ]]; then
+  :
+else
+  printf 'Предупреждение: %s уже существует и не указывает на aclaude, не трогаю.\n' "$CLAUDE_LINK" >&2
+fi
+
 for f in ssh_agent_filter.py mcp_host_bridge.py clipboard_image_bridge.py agy_proxy_bridge.py git_index_sync.py sync_guest_config.py session_import.py guest_provision.sh; do
   install -m 700 "$SOURCE_DIR/src/$f" "$DATA_DIR/src/$f"
 done
@@ -52,4 +61,4 @@ if [[ "$NEED_VENV" == 1 ]]; then
   HOME="$REAL_HOME" uv pip install --compile-bytecode --python "$VENV_PY" "mcp>=2.0" "httpx>=0.27" "starlette>=0.40" "uvicorn>=0.30" >/dev/null
 fi
 
-printf 'anclav-work установлен в %s (команды: aclaude, agy1, agy2, ashell, abrowser, anclav-work).\n' "$DATA_DIR"
+printf 'anclav-work установлен в %s (команды: claude, aclaude, agy1, agy2, ashell, abrowser, anclav-work).\n' "$DATA_DIR"

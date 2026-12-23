@@ -2,7 +2,7 @@
 export SHELL=/bin/bash
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}"
 
-# Общий локальный VLESS-прокси для Jevgrep и Spotifast.
+# Общий локальный VLESS-прокси для Spotifast.
 [ -f "$HOME/.config/shell/local-proxy.sh" ] && . "$HOME/.config/shell/local-proxy.sh"
 [ -r "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 [ -r "$HOME/.config/shell/claude-guard.sh" ] && . "$HOME/.config/shell/claude-guard.sh"

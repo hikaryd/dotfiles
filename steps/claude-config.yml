@@ -1,6 +1,13 @@
 - shell:
-    - command: bash scripts/claude-config.sh
-      description: Настройки, правила, субагент, навыки и MCP Claude
+    - command: |
+        set -eu
+        if [ -x "$HOME/.local/bin/anclav-work" ] && [ -f "$HOME/.config/anclav-work/config.json" ]; then
+          "$HOME/.local/bin/anclav-work" sync-config --if-running
+        fi
+        if [ -d "$HOME/.local/share/claude-guard/home/.claude" ] && [ ! -L "$HOME/.local/share/claude-guard/home/.claude" ]; then
+          bash scripts/claude-config.sh
+        fi
+      description: Синхронизация конфигурации Claude (anclav-work / legacy claude-guard)
       stdout: true
       stderr: true
     - command: |
@@ -8,7 +15,8 @@
         claude_bin="$HOME/.local/bin/claude"
         guard_base="$HOME/.local/share/claude-guard"
         guard_cfg="$HOME/.config/claude-guard/settings.json"
-        [ -x "$claude_bin" ] && [ -x "$guard_base/current/node_modules/.bin/claude" ] && [ -d "$guard_base/home/.claude" ] || exit 0
+        [ -f "$claude_bin" ] && [ ! -L "$claude_bin" ] && [ -x "$claude_bin" ] && grep -q '# dots-claude-guard-v1' "$claude_bin" 2>/dev/null || exit 0
+        [ -x "$guard_base/current/node_modules/.bin/claude" ] && [ -d "$guard_base/home/.claude" ] || exit 0
         python3 -I - "$claude_bin" "$guard_base/home/.claude/plugins" "$guard_cfg" <<'PY'
         import json
         import pathlib
@@ -37,6 +45,6 @@
             subprocess.run([claude_bin, "plugin", "marketplace", "add", "mksglu/context-mode"], check=True)
         subprocess.run([claude_bin, "plugin", "install", "context-mode@context-mode"], check=True)
         PY
-      description: Плагин Context Mode для Claude Code
+      description: Плагин Context Mode для legacy claude-guard (если установлен)
       stdout: true
       stderr: true

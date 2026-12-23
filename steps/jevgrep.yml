@@ -1,5 +1,0 @@
-- shell:
-    - command: scripts/jevgrep-install.sh
-      description: Jevgrep, закреплённая версия и навык
-      stdout: true
-      stderr: true

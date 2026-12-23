@@ -61,7 +61,7 @@
       path: config/bash/.profile
       create: true
       force: true
-    # Общий локальный прокси для Jevgrep и Spotifast.
+    # Общий локальный прокси для Spotifast.
     ~/.config/shell/local-proxy.sh:
       path: config/shell/local-proxy.sh
       create: true
@@ -70,7 +70,7 @@
       path: config/shell/claude-guard.sh
       create: true
       force: true
-    # Собранные Go-утилиты (секреты: ~/.config/xray-pi/, ~/.config/dots/beatapi-proxy/, VPN_ENV).
+    # Собранные Go-утилиты (секреты: ~/.config/xray-pi/, VPN_ENV).
     ~/.local/bin/dots-tools:
       path: build/bin/dots-tools
       create: true

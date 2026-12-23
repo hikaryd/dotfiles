@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"unicode/utf8"
 
-	"dots/native/internal/beatapi"
 	"dots/native/internal/tui"
 )
 
@@ -35,11 +34,8 @@ type controller struct {
 func Run(args []string) int { return run(args, os.Stdin, os.Stdout, os.Stderr) }
 
 func run(args []string, in io.Reader, out, errOut io.Writer) int {
-	if len(args) > 0 && args[0] == "beatapi" {
-		return beatapi.Run(args[1:], in, out, errOut)
-	}
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "Использование: dots-tools proxy local|beatapi")
+		fmt.Fprintln(errOut, "Использование: dots-tools proxy local")
 		return 2
 	}
 	home, err := os.UserHomeDir()
@@ -49,7 +45,7 @@ func run(args []string, in io.Reader, out, errOut io.Writer) int {
 	}
 	// Старое имя сервиса остаётся, удалённый агент — нет.
 	if args[0] != "local" && args[0] != "pi" {
-		fmt.Fprintln(errOut, "Использование: dots-tools proxy local|beatapi")
+		fmt.Fprintln(errOut, "Использование: dots-tools proxy local")
 		return 2
 	}
 	port := 10810
