@@ -41,6 +41,12 @@ alias .. = cd ..
 alias ... = cd ../..
 alias .... = cd ../../..
 alias vs = overlay use .venv/bin/activate.nu
+# Простые alias без zsh; cat к тому же не должен попадать в PATH дочерних процессов.
+alias cat = ^bat --style=plain
+alias v = ^nvim
+alias l = ^nls
+alias c = clear
+alias lg = ^gitui
 alias nu-open = open
 alias open = ^open
 

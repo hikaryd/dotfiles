@@ -55,6 +55,11 @@ if [ "$COMMIT_SOURCE" = "merge" ]; then
 	exit 0
 fi
 
+# Префикс перед fixup!/squash!/amend! ломает autosquash.
+if head -n 1 "$COMMIT_MSG_FILE" | grep -Eq '^(fixup|squash|amend)! '; then
+	exit 0
+fi
+
 # Для остальных неинтерактивных источников не запускаем AI,
 # но тикет допишем, если он нужен.
 if [ "${AI_HELPER_SKIP_COMMIT:-0}" = "1" ]; then

@@ -8,21 +8,6 @@ func (g generator) generateTool(name string) error {
 	ctx := g.context()
 	relative := ""
 	switch name {
-	case "starship":
-		relative = "starship/starship.toml"
-		text, err := readText(g.path(relative))
-		if err != nil {
-			return err
-		}
-		content, err := render(name, ctx)
-		if err != nil {
-			return err
-		}
-		text = replace(text, `(?m)^palette\s*=\s*".*"`, `palette = "ayu_`+g.variant+`"`)
-		text = replaceStarshipPalette(text, content)
-		if err := g.write(relative, text, false); err != nil {
-			return err
-		}
 	case "tmux", "fastfetch":
 		var err error
 		text := ""

@@ -15,4 +15,4 @@ history_filter = ["^ "]
 enabled = false
 
 [sync]
-records = false
+mode = "off"

@@ -289,6 +289,11 @@ def ensure_vm_started(cfg: dict) -> None:
         run_anclav(cfg, "start", cfg["profile"])
 
 
+def _script_digest(name: str) -> str:
+    # Content, not stat: install.sh rewrites every script, and unchanged code must not drop live bridges.
+    return hashlib.sha256((SRC_DIR / name).read_bytes()).hexdigest()
+
+
 def ssh_agent_config_digest(cfg: dict) -> str:
     agent_cfg = cfg["ssh_agent"]
     data = json.dumps(
@@ -296,6 +301,7 @@ def ssh_agent_config_digest(cfg: dict) -> str:
             "upstream_sock": agent_cfg["upstream_sock"],
             "allow_all": bool(agent_cfg.get("allow_all")),
             "allowed_fingerprints": sorted(agent_cfg.get("allowed_fingerprints", [])),
+            "script": _script_digest("ssh_agent_filter.py"),
         },
         sort_keys=True,
     ).encode("utf-8")
@@ -359,7 +365,10 @@ def mcp_bridge_config_digest(cfg: dict) -> str:
             tf = expand_host_path(cfg, e["token_file"]) if e.get("token_file") else None
             ts = expand_host_path(cfg, e["token_source"]) if e.get("token_source") else None
             token_meta.append([e["name"], _file_stat_token(tf) if tf else None, _file_stat_token(ts) if ts else None])
-    payload = json.dumps({"mcps": enabled, "tokens": token_meta}, sort_keys=True).encode("utf-8")
+    payload = json.dumps(
+        {"mcps": enabled, "tokens": token_meta, "script": _script_digest("mcp_host_bridge.py")},
+        sort_keys=True,
+    ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -442,13 +451,22 @@ def ensure_clipboard_image_bridge(cfg: dict) -> pathlib.Path | None:
     run_dir = pathlib.Path(cfg["run_dir"])
     sock = run_dir / "clipboard-image.sock"
     pid_file = run_dir / "clipboard-image-bridge.pid"
+    cfg_file = run_dir / "clipboard-image-bridge.cfg"
     if not clipboard_image_enabled(cfg):
         stop_daemon(pid_file, "clipboard_image_bridge.py")
+        cfg_file.unlink(missing_ok=True)
         remove_stale_owned_socket(sock)
         return None
-    if pid_alive(pid_file, "clipboard_image_bridge.py") and clipboard_socket_healthy(sock):
+    want_digest = _script_digest("clipboard_image_bridge.py")
+    cur_digest = cfg_file.read_text(encoding="utf-8").strip() if cfg_file.is_file() else ""
+    if (
+        cur_digest == want_digest
+        and pid_alive(pid_file, "clipboard_image_bridge.py")
+        and clipboard_socket_healthy(sock)
+    ):
         return sock
     stop_daemon(pid_file, "clipboard_image_bridge.py")
+    cfg_file.unlink(missing_ok=True)
     remove_stale_owned_socket(sock)
     cmd = [sys.executable, str(SRC_DIR / "clipboard_image_bridge.py"), str(sock)]
     spawn_daemon(cmd, pid_file, run_dir / "clipboard-image-bridge.log", env=anclav_env(cfg))
@@ -457,6 +475,8 @@ def ensure_clipboard_image_bridge(cfg: dict) -> pathlib.Path | None:
             if not pid_alive(pid_file, "clipboard_image_bridge.py"):
                 raise RuntimeError("clipboard_image_bridge exited unexpectedly; see run/clipboard-image-bridge.log")
             if clipboard_socket_healthy(sock):
+                cfg_file.write_text(want_digest + "\n", encoding="utf-8")
+                os.chmod(cfg_file, 0o600)
                 return sock
             time.sleep(0.1)
         raise RuntimeError("clipboard_image_bridge failed to become ready; see run/clipboard-image-bridge.log")
@@ -491,7 +511,8 @@ def agy_proxy_config_digest(cfg: dict) -> str:
     for p in profiles:
         pf = expand_host_path(cfg, p["proxy_file"])
         meta.append([p["name"], p["guest_port"], str(pf), _file_stat_token(pf)])
-    return hashlib.sha256(json.dumps(meta, sort_keys=True).encode("utf-8")).hexdigest()
+    payload = {"profiles": meta, "script": _script_digest("agy_proxy_bridge.py")}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def socks5_unix_socket_healthy(path: pathlib.Path) -> bool:
@@ -1676,7 +1697,8 @@ def ensure_guest_git_index(
     just_attached: bool = False,
     synced_entry: dict | None = None,
     subrepo: str | None = None,
-) -> bool:
+) -> bool | None:
+    """Returns None when the guest repo is mid merge/rebase and cannot be synced until that ends."""
     if subrepo is not None:
         if not subrepo or "/" in subrepo or subrepo in (".", "..", ".git"):
             return False
@@ -1760,6 +1782,8 @@ def ensure_guest_git_index(
                 f"Warning: {label} has an in-progress git merge/rebase/cherry-pick; skipping guest git index init",
                 file=sys.stderr,
             )
+        elif result.get("reason") == "in_progress":
+            return None
         return False
     if status == "head_mismatch":
         print(f"Warning: guest HEAD for {label} still catching up with host; skipping git index sync", file=sys.stderr)
@@ -1992,11 +2016,6 @@ def _resolve_project_mapping(
         )
 
 
-def resolve_guest_workdir(cfg: dict, project_or_path: str) -> str:
-    _, guest_rel = _resolve_project_mapping(cfg, project_or_path)
-    return f"$HOME/{shlex.quote(guest_rel)}"
-
-
 def cmd_shell(cfg: dict, project: str | None, remote_cmd: list[str] | None = None) -> int:
     cmd_up(cfg)
     base_cmd, guest_user = ssh_base_cmd(cfg, tty=True)
@@ -2105,6 +2124,8 @@ def cmd_import_sessions(
         total_mem += mem
         if imp or sk or mem:
             print(f"{host_dir.name} -> {guest_cwd}: imported={imp}, skipped_existing={sk}, memory={mem}")
+        elif res["dropped"]:
+            print(f"{host_dir.name}: nothing imported, {len(res['dropped'])} file(s) skipped (see warning above).")
         elif not import_all:
             print(f"{host_dir.name}: no matching sessions found on host.")
     if import_all:
@@ -2521,7 +2542,12 @@ def main() -> int:
     if ns.cmd == "_tunnel-supervisor":
         return run_tunnel_supervisor(cfg)
     if ns.cmd == "_sync-guest-git-index":
+        from git_index_sync import EXIT_SYNC_SKIPPED
+
         with work_lock(cfg):
+            # `anclav proxy --profile` would wake a VM the user has stopped.
+            if not vm_running(cfg):
+                return EXIT_SYNC_SKIPPED
             meta = profile_meta(cfg)
             for p in meta.get("projects", []):
                 if p.get("name") == ns.alias and "host_path" in p:
@@ -2532,6 +2558,8 @@ def main() -> int:
                         just_attached=False,
                         subrepo=ns.subrepo,
                     )
+                    if ok is None:
+                        return EXIT_SYNC_SKIPPED
                     return 0 if ok else 1
         return 1
     if ns.cmd == "bootstrap":

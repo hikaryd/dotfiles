@@ -79,16 +79,18 @@ func statusCommand(ctx context.Context, args ...string) (commandResult, error) {
 }
 func gitStatus(ctx context.Context, path string) gitState {
 	unknown := func(msg string) gitState { return gitState{State: "unknown", Branch: "?", Error: msg} }
-	r, e := statusCommand(ctx, "git", "-C", path, "config", "--null", "--get-regexp", `^filter\..*\.(clean|process)$`)
+	r, e := statusCommand(ctx, "git", "-C", path, "config", "--show-scope", "--null", "--get-regexp", `^filter\..*\.(clean|process)$`)
 	if e != nil {
 		return unknown("git unavailable/timeout")
 	}
 	if r.code != 0 && r.code != 1 {
 		return unknown("git config unavailable")
 	}
-	for _, record := range strings.Split(r.out, "\x00") {
-		_, value, _ := strings.Cut(record, "\n")
-		if value != "" {
+	// Опасны только фильтры самого репозитория; глобальные (git lfs install) задал пользователь.
+	fields := strings.Split(r.out, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		_, value, _ := strings.Cut(fields[i+1], "\n")
+		if value != "" && !has(fields[i], "system", "global") {
 			r, e = statusCommand(ctx, "git", "-C", path, "symbolic-ref", "--short", "-q", "HEAD")
 			if e != nil {
 				return unknown("git unavailable/timeout")

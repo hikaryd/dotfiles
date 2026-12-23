@@ -49,11 +49,8 @@ func ConfirmProtected(ctx context.Context, envs []Environment) error {
 			protected = append(protected, env)
 		}
 	}
-	if len(protected) == 0 || os.Getenv("KD_PROD_CONFIRMED") == "1" {
+	if len(protected) == 0 {
 		return nil
-	}
-	if !tui.IsTerminal(os.Stdin) || !tui.IsTerminal(os.Stdout) {
-		return errors.New("для доступа к prod нужен терминал или KD_PROD_CONFIRMED=1")
 	}
 	var lines []string
 	lines = append(lines, "В сессию kdash входит защищённое окружение (внутри kdash нет read-only режима):")
@@ -93,16 +90,6 @@ func Launch(ctx context.Context, envs []Environment) int {
 	if sigCtx.Err() != nil {
 		tui.ReleaseScreen()
 		return 130
-	}
-	hasProtected := false
-	for _, env := range envs {
-		if env.IsProtected() {
-			hasProtected = true
-			break
-		}
-	}
-	if hasProtected && os.Getenv("KD_PROD_CONFIRMED") != "1" && (!tui.IsTerminal(os.Stdin) || !tui.IsTerminal(os.Stdout)) {
-		return failf("kd: для доступа к prod нужен терминал или KD_PROD_CONFIRMED=1")
 	}
 	if !tui.IsTerminal(os.Stdin) || !tui.IsTerminal(os.Stdout) {
 		return failf("kd: для запуска kdash нужен интерактивный терминал")
@@ -239,7 +226,7 @@ func childEnv(kubeconfigPath string) []string {
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "KUBECONFIG", "KUBECTL_KUBERC", "KUBERC", "KD_PROD_CONFIRMED":
+		case "KUBECONFIG", "KUBECTL_KUBERC", "KUBERC":
 			continue
 		}
 		out = append(out, entry)

@@ -18,7 +18,7 @@ if [[ $_dots_bridge_name == dots-zsh ]]; then
     for _dots_bridge_name in ${(ok)aliases} ${(ok)functions}; do
       [[ $_dots_bridge_name != _* && $_dots_bridge_name != .* &&
          $_dots_bridge_name != dots-zsh && $_dots_bridge_name != dots-nu &&
-         $_dots_bridge_name != vs &&
+         $_dots_bridge_name != vs && $_dots_bridge_name != cat &&
          $_dots_bridge_name != *[^a-zA-Z0-9_.-]* ]] && print -r -- "$_dots_bridge_name"
     done
     exit 0

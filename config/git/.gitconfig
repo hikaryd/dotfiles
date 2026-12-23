@@ -21,7 +21,6 @@
 
 [core]
 	editor = nvim
-	whitespace = error
 	preloadindex = true
 	fsmonitor = true
 	untrackedCache = true
@@ -77,11 +76,9 @@
 
 [delta]
 	syntax-theme = ayu-dark
-	features = decorations
 	navigate = true
 	light = false
 	side-by-side = true
-	line-number = true
 
 [interactive]
 	diffFilter = delta --color-only

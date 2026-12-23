@@ -58,8 +58,8 @@ func safeURL(s string) bool {
 	}
 	return has(u.Scheme, "http", "https") && u.Hostname() != "" && u.User == nil && !strings.Contains(u.Host, "@")
 }
+
 var (
-	reURL      = regexp.MustCompile(`https?://[^\s<>"']+`)
 	reTraceID  = regexp.MustCompile(`(?i)\b(?:request|correlation|trace)[-_ ]?id["']?\s*[:=]\s*["']?([A-Za-z0-9][A-Za-z0-9_.:-]{0,255})`)
 	reUUID     = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
 	rePyFile   = regexp.MustCompile(`File "([^"\n]+)", line ([0-9]{1,9})`)
@@ -115,9 +115,9 @@ func extractRefs(text, cwd string) ([]reference, error) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		urls := reURL.FindAllString(line, -1)
+		urls := urlPattern.FindAllString(line, -1)
 		for j := len(urls) - 1; j >= 0; j-- {
-			s := strings.TrimRight(urls[j], ".,;:!)]}")
+			s := trimURL(urls[j])
 			if safeURL(s) {
 				add(reference{Kind: "url", Value: s})
 			}
@@ -141,7 +141,7 @@ func extractRefs(text, cwd string) ([]reference, error) {
 				add(reference{Kind: "file", Value: fmt.Sprintf("%s:%d", p, ln), Path: p, Line: ln})
 			}
 		}
-		noURL := reURL.ReplaceAllString(line, " ")
+		noURL := urlPattern.ReplaceAllString(line, " ")
 		plocs := rePathTok.FindAllStringIndex(noURL, -1)
 		for j := len(plocs) - 1; j >= 0; j-- {
 			start, end := plocs[j][0], plocs[j][1]
@@ -179,7 +179,7 @@ func extractRefs(text, cwd string) ([]reference, error) {
 				add(reference{Kind: "addr", Value: addrs[j]})
 			}
 		}
-		cleanLine := reUUID.ReplaceAllString(reURL.ReplaceAllString(line, " "), " ")
+		cleanLine := reUUID.ReplaceAllString(urlPattern.ReplaceAllString(line, " "), " ")
 		shas := reSHA.FindAllString(cleanLine, -1)
 		for j := len(shas) - 1; j >= 0; j-- {
 			if isMixedHex(shas[j]) {

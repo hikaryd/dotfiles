@@ -8,20 +8,6 @@
       stdout: true
       stderr: true
     - command: |
-        # homebrew-zathura не находит плагины сам (zegervdv/homebrew-zathura#19).
-        # Ссылка живёт в Cellar, после brew upgrade zathura шаг нужно повторить.
-        if ! command -v brew >/dev/null 2>&1 || ! brew list zathura-pdf-poppler >/dev/null 2>&1; then
-          echo "zathura-pdf-poppler не установлен, пропуск"
-          exit 0
-        fi
-        mkdir -p "$(brew --prefix zathura)/lib/zathura"
-        ln -sf "$(brew --prefix zathura-pdf-poppler)/libpdf-poppler.dylib" \
-          "$(brew --prefix zathura)/lib/zathura/libpdf-poppler.dylib"
-        echo "плагин PDF для zathura подключён"
-      description: Плагин PDF для zathura
-      stdout: true
-      stderr: true
-    - command: |
         set -eo pipefail
         # Homebrew rustup не кладёт cargo в PATH, поэтому нужен именно ~/.cargo/bin.
         rustup="$HOME/.cargo/bin/rustup"
@@ -40,17 +26,7 @@
           echo "cargo недоступен после установки Rust, xtop не поставить" >&2
           exit 1
         fi
-        cargo install --git https://github.com/xtop-cli/xtop --all-features
+        cargo install --locked --git https://github.com/xtop-cli/xtop --tag v0.1.1 --all-features
       description: xtop из Git
-      stdout: true
-      stderr: true
-    - command: |
-        export PATH="$HOME/.cargo/bin:$PATH"
-        if [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
-          echo "cargo недоступен после установки Rust, cargo-sweep не поставить" >&2
-          exit 1
-        fi
-        cargo install --locked cargo-sweep
-      description: cargo-sweep из crates.io
       stdout: true
       stderr: true

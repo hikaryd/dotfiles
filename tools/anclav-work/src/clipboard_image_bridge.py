@@ -240,24 +240,27 @@ class PasteboardCache:
 
     def get_png(self) -> bytes | None:
         with self._lock:
-            out_t = self._run_jxa(_JXA_TARGETS)
-            if not out_t or ":" not in out_t:
-                return None
-            cc_s, flag = out_t.split(":", 1)
-            try:
-                cc = int(cc_s)
-            except ValueError:
-                return None
-            if cc != self._cached_cc:
-                self._cached_cc = cc
-                self._cached_png_cc = None
-                self._cached_png = None
-            if flag != "1":
-                self._cached_png_cc = cc
-                self._cached_png = None
-                return None
-            if self._cached_png_cc == cc:
-                return self._cached_png
+            cc = self._cached_cc
+            # _JXA_PNG reports the change count itself; pre-check only when a cached result could be reused.
+            if self._cached_png_cc is not None:
+                out_t = self._run_jxa(_JXA_TARGETS)
+                if not out_t or ":" not in out_t:
+                    return None
+                cc_s, flag = out_t.split(":", 1)
+                try:
+                    cc = int(cc_s)
+                except ValueError:
+                    return None
+                if cc != self._cached_cc:
+                    self._cached_cc = cc
+                    self._cached_png_cc = None
+                    self._cached_png = None
+                if flag != "1":
+                    self._cached_png_cc = cc
+                    self._cached_png = None
+                    return None
+                if self._cached_png_cc == cc:
+                    return self._cached_png
 
             out = self._run_jxa(_JXA_PNG)
             if not out or ":" not in out:
@@ -437,7 +440,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, _stop)
 
     try:
-        server.serve_forever(poll_interval=0.25)
+        server.serve_forever(poll_interval=2.0)
     finally:
         stop_event.set()
         server.cache.cancel_active()

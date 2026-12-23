@@ -115,11 +115,9 @@ title   = [[style .common.accent "" "bold"]]
 hovered = [[style .syntax.tag "" "underline"]]
 
 [help]
-on      = [[style .syntax.regexp ""]]
-run     = [[style .syntax.keyword ""]]
-desc    = [[style .editor.fg ""]]
+chord   = [[style .syntax.regexp ""]]
+action  = [[style .editor.fg ""]]
 hovered = [[style .editor.fg .ui.selection "bold"]]
-footer  = [[style .common.accent .editor.bg]]
 
 [filetype]
 rules = [
@@ -127,7 +125,8 @@ rules = [
 ]
 
 [git]
-modified  = [[style .vcs.modified ""]]
+unstaged  = [[style .vcs.modified ""]]
+staged    = [[style .vcs.added ""]]
 added     = [[style .vcs.added ""]]
 untracked = [[style .ui.fg ""]]
 ignored   = [[style .ui.fg ""]]
@@ -135,7 +134,8 @@ deleted   = [[style .vcs.removed ""]]
 updated   = [[style .common.accent ""]]
 unknown   = [[style .ui.fg ""]]
 clean     = [[style .syntax.string ""]]
-modified_sign  = "•"
+unstaged_sign  = "•"
+staged_sign    = "✚"
 added_sign     = "✚"
 untracked_sign = "?"
 ignored_sign   = ""

@@ -14,6 +14,7 @@ import signal
 import socket
 import stat
 import sys
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -292,6 +293,9 @@ def build_http_passthrough_app(
     )
 
 
+PING_TIMEOUT_S = 10.0
+
+
 class StdioUpstream:
     """Owns one stdio MCP child in a dedicated task so anyio cancel scopes stay affine."""
 
@@ -302,12 +306,16 @@ class StdioUpstream:
         args: list[str],
         real_home: str,
         env: dict[str, str] | None = None,
+        max_concurrency: int = 1,
     ):
         self.name = name
         self.command = command
         self.args = args
         self.real_home = real_home
         self.env = env
+        self.max_concurrency = max_concurrency
+        self._in_flight: dict[asyncio.Future[Any], tuple[float, float]] = {}
+        self._last_reply = 0.0
         self._queue: asyncio.Queue[tuple[str, Any, float, asyncio.Future[Any]] | None] = asyncio.Queue()
         self._task: asyncio.Task[None] | None = None
         self._closed = False
@@ -334,31 +342,17 @@ class StdioUpstream:
                     async with ClientSession(read_stream, write_stream) as session:
                         await asyncio.wait_for(session.initialize(), timeout=30.0)
                         logger.info("Started stdio MCP upstream %s", self.name)
-                        while True:
-                            item = pending.pop(0) if pending else await self._queue.get()
-                            if item is None:
-                                return
-                            op, payload, timeout, fut = item
-                            if fut.cancelled():
-                                continue
-                            try:
-                                result = await asyncio.wait_for(
-                                    self._dispatch(session, op, payload),
-                                    timeout=timeout,
-                                )
-                                if not fut.done():
-                                    fut.set_result(result)
-                            except MCPError as exc:
-                                if not fut.done():
-                                    fut.set_exception(exc)
-                                if "closed" in str(exc).lower() or type(exc).__name__ == "ConnectionClosedError":
-                                    logger.warning("Respawning %s after %s", self.name, type(exc).__name__)
-                                    break
-                            except Exception as exc:
-                                logger.warning("Respawning %s after %s: %s", self.name, type(exc).__name__, exc)
-                                if not fut.done():
-                                    fut.set_exception(exc)
-                                break
+                        self._in_flight.clear()
+                        consumers = [
+                            asyncio.create_task(self._consume(session, pending.pop(0) if pending else None))
+                            for _ in range(self.max_concurrency)
+                        ]
+                        try:
+                            await asyncio.wait(consumers, return_when=asyncio.FIRST_COMPLETED)
+                        finally:
+                            for task in consumers:
+                                task.cancel()
+                            await asyncio.gather(*consumers, return_exceptions=True)
             except asyncio.CancelledError:
                 for item in pending:
                     if not item[3].done():
@@ -369,6 +363,61 @@ class StdioUpstream:
                 for item in pending:
                     if not item[3].done():
                         item[3].set_exception(exc)
+
+    async def _consume(
+        self,
+        session: ClientSession,
+        item: tuple[str, Any, float, asyncio.Future[Any]] | None,
+    ) -> None:
+        """Serves queued calls until the bridge closes or the child has to be respawned."""
+        while True:
+            if item is None:
+                item = await self._queue.get()
+            if item is None:
+                return
+            op, payload, timeout, fut = item
+            item = None
+            if fut.cancelled():
+                continue
+            self._in_flight[fut] = (time.monotonic(), timeout)
+            try:
+                result = await asyncio.wait_for(self._dispatch(session, op, payload), timeout=timeout)
+                self._last_reply = time.monotonic()
+                if not fut.done():
+                    fut.set_result(result)
+            except asyncio.CancelledError:
+                if not fut.done():
+                    fut.set_exception(ConnectionError(f"{self.name} was restarted"))
+                raise
+            except MCPError as exc:
+                if not fut.done():
+                    fut.set_exception(exc)
+                if "closed" in str(exc).lower() or type(exc).__name__ == "ConnectionClosedError":
+                    logger.warning("Respawning %s after %s", self.name, type(exc).__name__)
+                    return
+                self._last_reply = time.monotonic()
+            except Exception as exc:
+                if not fut.done():
+                    fut.set_exception(exc)
+                if len(self._in_flight) == 1 or (isinstance(exc, asyncio.TimeoutError) and await self._hung(session)):
+                    logger.warning("Respawning %s after %s: %s", self.name, type(exc).__name__, exc)
+                    return
+                logger.warning("%s call failed with %s, child kept", self.name, type(exc).__name__)
+            finally:
+                self._in_flight.pop(fut, None)
+
+    async def _hung(self, session: ClientSession) -> bool:
+        """Overlapping calls: a child busy with a longer call is silent too, so wait out the longest limit, then ping."""
+        calls = self._in_flight.values()
+        silent_since = max(self._last_reply, min(started for started, _ in calls))
+        if time.monotonic() - silent_since < max(timeout for _, timeout in calls):
+            return False
+        try:
+            await asyncio.wait_for(session.send_ping(), timeout=PING_TIMEOUT_S)
+        except Exception:
+            return self._last_reply <= silent_since
+        self._last_reply = time.monotonic()
+        return False
 
     async def _dispatch(self, session: ClientSession, op: str, payload: Any) -> Any:
         if op == "list_tools":
@@ -512,12 +561,16 @@ async def serve_all(config_path: str) -> None:
             token = read_corp_safe_token(real_home, entry.get("token_file"), entry.get("token_source"))
             app = build_http_passthrough_app(name, entry["upstream_url"], token)
         elif kind == "stdio":
+            max_concurrency = entry.get("max_concurrency", 1)
+            if type(max_concurrency) is not int or not 1 <= max_concurrency <= 32:
+                raise ValueError(f"Invalid max_concurrency for MCP bridge {name}: must be an integer from 1 to 32")
             upstream = StdioUpstream(
                 name=name,
                 command=entry["command"],
                 args=list(entry.get("args", [])),
                 real_home=real_home,
                 env=dict(entry.get("env", {})),
+                max_concurrency=max_concurrency,
             )
             upstreams.append(upstream)
             app = build_stdio_bridge_app(name, upstream)
@@ -532,7 +585,6 @@ async def serve_all(config_path: str) -> None:
             timeout_graceful_shutdown=2,
         )
         server = uvicorn.Server(uconfig)
-        server.install_signal_handlers = lambda: None
         servers.append((server, sock, sock_path, bound_id))
         logger.info("Bound MCP bridge %s on %s", name, sock_path)
 

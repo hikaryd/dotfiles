@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import fcntl
 import hashlib
@@ -11,7 +10,6 @@ import re
 import resource
 import signal
 import socket
-import ssl
 import stat
 import sys
 from urllib.parse import unquote
@@ -21,6 +19,8 @@ from install_local import open_private
 
 
 CODE_HASH = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+IDLE_TIMEOUT = 600
+HALF_CLOSED_IDLE_TIMEOUT = 60
 
 
 def raise_nofile(target=4096):
@@ -165,15 +165,44 @@ async def serve(url, state, direct_hosts=()):
     port, listeners = bind_loopback()
     active = set()
     stopped = asyncio.Event()
+    loop = asyncio.get_running_loop()
     tls = ssl.create_default_context() if proxy.scheme == "https" else None
 
-    async def forward(reader, writer):
-        while True:
-            data = await asyncio.wait_for(reader.read(65536), 600)
-            if not data:
-                return
-            writer.write(data)
-            await asyncio.wait_for(writer.drain(), 30)
+    async def pump(reader, writer, incoming, upstream):
+        last_activity = loop.time()
+        idle_limit = IDLE_TIMEOUT
+        # TLS transports cannot half-close, so there the first EOF ends the tunnel.
+        half_close = upstream.can_write_eof()
+
+        async def forward(source, sink):
+            nonlocal last_activity, idle_limit
+            while True:
+                left = last_activity + idle_limit - loop.time()
+                if left <= 0:
+                    raise asyncio.TimeoutError()
+                try:
+                    # Wake up periodically: the peer direction may have half-closed and lowered the limit.
+                    data = await asyncio.wait_for(source.read(65536), min(left, HALF_CLOSED_IDLE_TIMEOUT))
+                except asyncio.TimeoutError:
+                    continue
+                last_activity = loop.time()
+                if not data:
+                    if half_close:
+                        idle_limit = HALF_CLOSED_IDLE_TIMEOUT
+                        sink.write_eof()
+                    return
+                sink.write(data)
+                await asyncio.wait_for(sink.drain(), 30)
+                last_activity = loop.time()
+
+        tasks = [asyncio.create_task(forward(reader, upstream)),
+                 asyncio.create_task(forward(incoming, writer))]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION if half_close else asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def client(reader, writer):
         task = asyncio.current_task()
@@ -182,7 +211,6 @@ async def serve(url, state, direct_hosts=()):
             return
         active.add(task)
         upstream = None
-        pumps = []
         try:
             header = b""
             host = None
@@ -221,16 +249,10 @@ async def serve(url, state, direct_hosts=()):
                 if header:
                     upstream.write(header)
                     await upstream.drain()
-            pumps = [asyncio.create_task(forward(reader, upstream)),
-                     asyncio.create_task(forward(incoming, writer))]
-            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+            await pump(reader, writer, incoming, upstream)
         except (OSError, asyncio.TimeoutError, ssl.SSLError):
             pass
         finally:
-            for pump in pumps:
-                pump.cancel()
-            if pumps:
-                await asyncio.gather(*pumps, return_exceptions=True)
             writer.close()
             if upstream:
                 upstream.close()
@@ -259,7 +281,6 @@ async def serve(url, state, direct_hosts=()):
     servers = [await asyncio.start_server(client, sock=item, limit=16384) for item in listeners]
     servers.append(await asyncio.start_unix_server(control, path=str(control_path), limit=64))
     os.chmod(control_path, 0o600)
-    loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stopped.set)
     try:
@@ -277,6 +298,10 @@ async def serve(url, state, direct_hosts=()):
 
 
 if __name__ == "__main__":
+    # The launcher imports this module on every start and needs neither of these.
+    import asyncio
+    import ssl
+
     os.umask(0o077)
     try:
         request = json.loads(sys.stdin.buffer.readline(32768))

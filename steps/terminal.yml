@@ -70,13 +70,9 @@
       path: config/shell/claude-guard.sh
       create: true
       force: true
-    # Собранные Go-утилиты (секреты: ~/.config/xray-pi/, VPN_ENV).
+    # Собранные Go-утилиты (секреты: ~/.config/xray-pi/).
     ~/.local/bin/dots-tools:
       path: build/bin/dots-tools
-      create: true
-      force: false
-    ~/.local/bin/dots-vpn:
-      path: build/bin/dots-vpn
       create: true
       force: false
     ~/.local/bin/kd:
@@ -100,11 +96,6 @@
     # SSH
     ~/.ssh/config:
       path: config/ssh/config
-      create: true
-      force: true
-    # Starship
-    ~/.config/starship.toml:
-      path: config/starship/starship.toml
       create: true
       force: true
     # Fastfetch

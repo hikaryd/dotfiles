@@ -149,7 +149,7 @@ func livePanesContext(ctx context.Context) ([]pane, error) {
 		return nil, e
 	}
 	if r.code != 0 {
-		if r.code == 1 && strings.HasPrefix(strings.TrimSpace(r.err), "no server running on ") {
+		if noTmuxServer(r) {
 			return panes, nil
 		}
 		return nil, errors.New("tmux pane inventory failed")

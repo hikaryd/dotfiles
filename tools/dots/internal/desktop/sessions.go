@@ -240,7 +240,11 @@ func sessionsInteractive(showAll bool) int {
 	defer stop()
 	notice := ""
 	for {
-		entries, err := sessionInventory()
+		inventory := tmuxSessions
+		if showAll {
+			inventory = sessionInventory
+		}
+		entries, err := inventory()
 		if err != nil {
 			return die(err)
 		}

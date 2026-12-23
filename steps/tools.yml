@@ -109,15 +109,13 @@
         install_plugin "yazi-rs/plugins:jump-to-char" jump-to-char.yazi
         install_plugin "yazi-rs/plugins:smart-enter"  smart-enter.yazi
         install_plugin "yazi-rs/plugins:toggle-pane"  toggle-pane.yazi
-        # Starship в заголовке Yazi
-        install_plugin "Rolv-Apneseth/starship"       starship.yazi
         # Архивы и статусная строка
         install_plugin "KKV9/compress"                compress.yazi
         install_plugin "imsi32/yatline"               yatline.yazi
       description: Плагины yazi
       stdout: true
       stderr: true
-    - command: bash scripts/pinned-skill-install.sh https://github.com/heydamir/unslop.git a6f121eee5f29c2f74976b75456feae8b66afb3a unslop
+    - command: bash scripts/pinned-skill-install.sh https://github.com/heydamir/unslop.git 7b01aa91a3f0074dadc00d6d4b3d098ab12dcbfd unslop
       description: Навык Unslop
       stdout: true
       stderr: true

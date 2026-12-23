@@ -22,6 +22,16 @@
       force: true
 
 - shell:
+    - description: "Очистка удалённых beatapi и jevgrep"
+      command: |
+        target="gui/$(id -u)/local.dots.beatapi-proxy"
+        if launchctl bootout "$target" 2>/dev/null || ! launchctl print "$target" >/dev/null 2>&1; then
+          rm -f "$HOME/Library/LaunchAgents/local.dots.beatapi-proxy.plist"
+        fi
+        link="$HOME/.agents/skills/jevgrep"
+        case "$(readlink "$link" 2>/dev/null)" in
+          */config/jevgrep/skill) [ -e "$link" ] || rm -f "$link" ;;
+        esac
     - description: "Tinycast на Option+A"
       command: build/bin/dots-tools setup tinycast-hotkey
     - description: "ApolloShell: релиз, кнопка строки меню и автозапуск"
@@ -39,11 +49,11 @@
       stdout: true
       stderr: true
     - description: "Dimmer.app: затемнение белого экрана в темноте"
-      command: scripts/dimmer-app.sh
+      command: scripts/swift-app.sh dimmer
       stdout: true
       stderr: true
     - description: "DenoiseWatch.app: denoise-mic, пока BlackHole читают"
-      command: scripts/denoise-watch-app.sh
+      command: scripts/swift-app.sh denoise-watch
       stdout: true
       stderr: true
     - description: "Еженедельная очистка кэша uv"

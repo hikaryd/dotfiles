@@ -21,8 +21,8 @@ case "${file:l}" in
   *.bz2)            bunzip2 "$file" ;;
   *.gz)             gunzip "$file" ;;
   *.zip)            unzip "$file" ;;
-  *.rar)            unrar x "$file" ;;
-  *.7z)             7z x "$file" ;;
+  *.rar)            unar "$file" ;;
+  *.7z)             7zz x "$file" ;;
   *.xz)             xz --decompress "$file" ;;
   *.z)              uncompress "$file" ;;
   *)                echo "Неподдерживаемое расширение: ${file:e}" ; return 1 ;;

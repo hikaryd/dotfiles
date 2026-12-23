@@ -31,11 +31,5 @@ map("n", "<leader>v", "<cmd>vsplit<CR>", "Vertical split window")
 -- Outline
 map("n", "<leader>o", "<cmd>Outline<CR>", "Toggle outline")
 
--- Moving lines
-map("v", "<A-j>", "<cmd>m '>+1<CR>gv=gv", "Visual: move lines down")
-map("v", "<A-k>", "<cmd>m '<-2<CR>gv=gv", "Visual: move lines up")
-map("n", "<A-j>", "<cmd>m .+1<CR>==", "Move current line down")
-map("n", "<A-k>", "<cmd>m .-2<CR>==", "Move current line up")
-
 map("n", "K", "<cmd>Lspsaga hover_doc<CR>", "Saga Hover")
 map("n", "<leader>do", "<cmd>Lspsaga show_cursor_diagnostics<CR>", "Saga diag (focuses)")

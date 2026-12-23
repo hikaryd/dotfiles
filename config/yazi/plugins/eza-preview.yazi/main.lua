@@ -5,7 +5,7 @@ local M = {}
 
 function M:peek(job)
 	local child = Command("eza")
-		:args({
+		:arg({
 			"--tree",
 			"--level=3",
 			"--color=always",

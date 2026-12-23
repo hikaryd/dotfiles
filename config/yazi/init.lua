@@ -1,16 +1,13 @@
 -- Yazi init — generated from palette/ayu.toml by dots-tools palette.
 -- Do not edit by hand. Plugins are installed via `ya pkg` / dotbot (steps/tools.yml).
 
--- Starship prompt as the file-list header.
-pcall(function() require("starship"):setup() end)
-
 -- Rounded borders around the parent / current / preview panes.
 pcall(function() require("full-border"):setup({ type = ui.Border.ROUNDED }) end)
 
 -- Git status signs in the file list.
 pcall(function() require("git"):setup() end)
 
--- Ayu-themed, lualine-style status bar. The header is left to starship.
+-- Ayu-themed, lualine-style status bar.
 pcall(function()
   require("yatline"):setup({
     section_separator = { open = "", close = "" },

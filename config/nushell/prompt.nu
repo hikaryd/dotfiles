@@ -1,4 +1,4 @@
-# Quiet Ayu: тот же двухстрочный prompt, что и в zsh, без Starship.
+# Quiet Ayu: тот же двухстрочный prompt, что и в zsh.
 def _dots-git-dir [cwd: string] {
   mut dir = $cwd
   loop {

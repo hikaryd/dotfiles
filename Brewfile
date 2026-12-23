@@ -1,7 +1,5 @@
 # Taps
 tap "acsandmann/tap"
-tap "duongductrong/snapzy", "https://github.com/duongductrong/Snapzy"
-tap "homebrew-zathura/zathura"
 tap "openclaw/tap"
 tap "crmne/tap"
 tap "mstormer/tap"
@@ -14,7 +12,6 @@ brew "neovim"
 brew "tree-sitter-cli"
 brew "bat"
 brew "python"
-brew "pcre2"
 brew "xray"
 brew "gh"
 
@@ -25,26 +22,17 @@ brew "eza"      # Уже используется directory preview в Yazi
 brew "hyperfine" # Уже используется nvim-bench в zsh/Nushell
 brew "zoxide"
 brew "rsync"
-brew "p7zip"
-brew "gping"
-brew "lrzip"
+brew "sevenzip"
 brew "poppler"
 brew "unar"
-brew "unzip"
-brew "gnu-tar"
 brew "jq"
 brew "fd"
 brew "ripgrep"
-brew "lua"
-brew "luajit"
-brew "luarocks"
 brew "uv"
 brew "node"
 brew "yazi"
-brew "homebrew-zathura/zathura/zathura"
-brew "homebrew-zathura/zathura/zathura-pdf-poppler" # PDF-плагин; линкуется в steps/dependencies.yml
 brew "nolight132/tap/nls"
-brew "nklmilojevic/sofka/sofka"
+brew "sofka"
 
 # Инструменты для шелла и терминала
 brew "fzf"
@@ -56,7 +44,6 @@ brew "zsh"
 brew "zsh-autosuggestions"
 brew "zsh-syntax-highlighting"
 brew "nushell"
-brew "starship"      
 
 # Git и инструменты разработки
 brew "git"
@@ -72,11 +59,10 @@ brew "typescript-language-server"
 brew "vscode-langservers-extracted"  # html/css/json/eslint
 brew "yaml-language-server"
 brew "dockerfile-language-server"
-brew "prettier"
-brew "prettierd"
 
 # Python
 brew "ruff"
+brew "ty"
 
 # Rust
 # Тулчейн и rust-analyzer ставит rustup в steps/dependencies.yml
@@ -85,7 +71,6 @@ brew "ruff"
 brew "go"
 brew "gopls"
 brew "gofumpt"
-brew "golangci-lint"
 brew "golines"
 
 # Lua
@@ -93,23 +78,12 @@ brew "lua-language-server"
 brew "stylua"
 
 # Shell
-brew "bash-language-server"
 brew "shfmt"
 brew "shellcheck"
 
-# Markdown
-brew "marksman"
-
-# База данных
-brew "pgformatter"
-
 # Другие форматтеры/линтеры
 brew "cbfmt"
-brew "yq"
 brew "yamlfmt"
-brew "yamllint"
-brew "hadolint"
-brew "typstyle"
 brew "taplo"
 brew "biome"
 brew "jq-lsp"
@@ -121,9 +95,6 @@ brew "acsandmann/tap/rift"
 brew "fastfetch"    
 brew "ffmpeg"    
 brew "incoai/tap/splash"
-
-# Дополнения для bat
-brew "bat-extras" 
 
 # Приложения
 cask "vorssaint" # Батарея, системный монитор и управление звуком в одном menu bar app
@@ -139,7 +110,7 @@ cask "blackhole-2ch" # Виртуальный микрофон для denoise-mi
 cask "font-ibm-plex-mono"
 cask "mos"       
 cask "karabiner-elements"
-cask "duongductrong/snapzy/snapzy"
+cask "snapzy"
 cask "tinycast" # Native launcher; Option+A
 cask "mstormer/tap/ffwd" # Нативный аудио- и видеоплеер
 cask "t21dev/tap/kitab" # PDF/книги на Rust + GPUI (Metal) + MuPDF

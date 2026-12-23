@@ -126,7 +126,7 @@ func claudeStatusbarApply() error {
 		}
 		if !reflect.DeepEqual(current["statusLine"], status) {
 			current["statusLine"] = status
-			changes = append(changes, change{path: settings, data: encode(current), backup: privateBackup("claude-statusbar", settings), backupPrivate: true, expect: true, expected: prior})
+			changes = append(changes, change{path: settings, data: encode(current), backup: privateBackup("claude-statusbar", settings), expected: prior})
 		}
 		if idx == 0 {
 			continue
@@ -137,7 +137,7 @@ func claudeStatusbarApply() error {
 			if err != nil {
 				return err
 			}
-			changes = append(changes, change{path: p, data: data[i], backup: privateBackup("claude-statusbar", p), backupPrivate: true, expect: true, expected: prior})
+			changes = append(changes, change{path: p, data: data[i], backup: privateBackup("claude-statusbar", p), expected: prior})
 		}
 	}
 	return commit(changes)

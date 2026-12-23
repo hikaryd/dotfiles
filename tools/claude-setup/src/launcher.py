@@ -19,7 +19,6 @@ import time
 import urllib.parse
 import warnings
 
-import donut
 from guard import close_extra_fds, make_host_profile, make_profile, proxy_env, sandbox_argv, validate_proxy, validate_stdio
 from relay import fingerprint, validate_direct_hosts
 from install_local import open_private, write_owned
@@ -527,6 +526,7 @@ def run_browser(arguments):
     if arguments in (["--help"], ["-h"]):
         print("Usage: claude-browser [configure|start|prepare|status]")
         return
+    import donut
     if arguments == ["configure"]:
         donut.configure()
         return

@@ -33,10 +33,6 @@ def normalize_uuid(val: str) -> str | None:
     return cand if UUID_RE.match(cand) else None
 
 
-def is_valid_uuid(val: str) -> bool:
-    return normalize_uuid(val) is not None
-
-
 def sanitize_terminal_text(text: str, max_len: int = 200) -> str:
     cleaned = "".join(
         " " if unicodedata.category(ch) in ("Cc", "Cf") else ch
@@ -233,8 +229,20 @@ def _pack_single_session_or_memory_tar(
     guest_cwd: str,
     *,
     memory_files: list[tuple[str, pathlib.Path]] | None = None,
+    dropped: list[str] | None = None,
 ) -> bytes:
     buf = io.BytesIO()
+
+    def note_dropped(arcname: str, path: pathlib.Path) -> None:
+        if dropped is None:
+            return
+        try:
+            size = path.lstat().st_size
+        except OSError:
+            size = 0
+        reason = f"{size // 1048576} MB, over limit" if size > MAX_SESSION_FILE_BYTES else "unreadable"
+        dropped.append(f"{arcname} ({reason})")
+
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         def add_bytes(arcname: str, data: bytes) -> None:
             ti = tarfile.TarInfo(name=arcname)
@@ -250,10 +258,11 @@ def _pack_single_session_or_memory_tar(
                 dirnames[:] = sorted(d for d in dirnames if not (rp / d).is_symlink())
                 for fname in sorted(filenames):
                     fpath = rp / fname
+                    rel = fpath.relative_to(base_dir).as_posix()
                     raw = _read_regular_bounded(fpath, src_resolved, MAX_SESSION_FILE_BYTES)
                     if raw is None:
+                        note_dropped(f"{arc_prefix}/{rel}", fpath)
                         continue
-                    rel = fpath.relative_to(base_dir).as_posix()
                     if rewrite_jsonl and fname.endswith(".jsonl"):
                         raw = _rewrite_jsonl_bytes(raw, old_roots, guest_cwd, field="cwd")
                     add_bytes(f"{arc_prefix}/{rel}", raw)
@@ -261,6 +270,7 @@ def _pack_single_session_or_memory_tar(
         for sid, jpath, sub_dir in session_items:
             raw = _read_regular_bounded(jpath, src_resolved, MAX_SESSION_FILE_BYTES)
             if raw is None:
+                note_dropped(f"{sid}.jsonl", jpath)
                 continue
             rewritten = _rewrite_jsonl_bytes(raw, old_roots, guest_cwd, field="cwd")
             add_bytes(f"{sid}.jsonl", rewritten)
@@ -269,8 +279,10 @@ def _pack_single_session_or_memory_tar(
 
         for rel, fpath in memory_files or []:
             raw = _read_regular_bounded(fpath, src_resolved, MAX_SESSION_FILE_BYTES)
-            if raw is not None:
-                add_bytes(f"memory/{rel}", raw)
+            if raw is None:
+                note_dropped(f"memory/{rel}", fpath)
+                continue
+            add_bytes(f"memory/{rel}", raw)
 
     return buf.getvalue()
 
@@ -673,6 +685,7 @@ def import_project_sessions(
     total_imported: set[str] = set()
     total_skipped: set[str] = set()
     total_memory = 0
+    dropped: list[str] = []
     found_any_source = False
 
     for chome, src_resolved in sources:
@@ -738,6 +751,7 @@ def import_project_sessions(
                 old_roots,
                 guest_cwd,
                 memory_files=batch_mem,
+                dropped=dropped,
             )
             history_lines = _collect_history_lines(chome, set(batch_sids), old_roots, guest_cwd) if batch_sids else []
             res = _run_guest_import(
@@ -764,8 +778,14 @@ def import_project_sessions(
         if target_sid is not None:
             break
 
+    if dropped:
+        shown = "; ".join(sanitize_terminal_text(item) for item in dropped[:10])
+        more = f" (+{len(dropped) - 10} more)" if len(dropped) > 10 else ""
+        print(f"Warning: {len(dropped)} session file(s) not imported: {shown}{more}", file=sys.stderr)
+
     return {
         "found": found_any_source,
+        "dropped": dropped,
         "imported": sorted(total_imported),
         "skipped": sorted(total_skipped - total_imported),
         "memory_files": total_memory,

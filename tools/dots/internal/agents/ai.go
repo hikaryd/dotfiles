@@ -289,7 +289,7 @@ func runAIContext(ctx context.Context, args []string, in io.Reader, out, errout 
 		if err != nil {
 			return fail("Ошибка Git", err)
 		}
-		diff, err := aiCommand(ctx, "", "git", "diff", target+".."+strings.TrimSpace(branch))
+		diff, err := aiCommand(ctx, "", "git", "diff", target+"..."+strings.TrimSpace(branch))
 		if err != nil {
 			return fail("Ошибка Git", err)
 		}

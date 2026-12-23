@@ -10,17 +10,6 @@ sort_dir_first = true
 sort_reverse   = false
 sort_sensitive = false
 
-[opener]
-pdf = [
-	{ run = 'zathura "$@"', orphan = true, desc = "zathura" },
-]
-
-[open]
-prepend_rules = [
-	# PDF → zathura (fallback на системный open через меню "O")
-	{ mime = "application/pdf", use = ["pdf", "open"] },
-]
-
 [preview]
 tab_size      = 2
 max_width     = 1000
@@ -32,5 +21,9 @@ image_quality = 90
 [plugin]
 prepend_previewers = [
 	# Directory tree via eza
-	{ mime = "inode/directory", run = "eza-preview" },
+	{ mime = "folder/*", run = "eza-preview" },
+]
+prepend_fetchers = [
+	{ url = "*", run = "git", group = "git" },
+	{ url = "*/", run = "git", group = "git" },
 ]

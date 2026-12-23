@@ -101,244 +101,154 @@ func privateBackup(group, p string) string {
 }
 
 type change struct {
-	path          string
-	data          []byte
-	link          string
-	backup        string
-	backupPrivate bool
-	expect        bool
-	expected      []byte
+	path, backup   string
+	data, expected []byte // expected == nil: файла ещё нет
 }
 type staged struct {
 	change
-	temp, old string
+	temp      string
 	info      os.FileInfo
-	prior     []byte
-	priorLink string
+	backedUp  bool
 	committed bool
-	moved     bool
-	copied    bool
 }
 
-// Всё готовится до публикации. Каждый rename атомарен; при сбое откатываются
-// предыдущие шаги, включая перенесённые каталоги и ссылки.
-func commit(changes []change) (err error) {
-	var stagedFiles []*staged
-	seenPaths := map[string]bool{}
+var errChanged = errors.New("configuration changed during installation")
+
+func writeSynced(f *os.File, data []byte, mode os.FileMode) error {
+	e := f.Chmod(mode)
+	if e == nil {
+		_, e = f.Write(data)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	return errors.Join(e, f.Close())
+}
+
+// Файл тот же, что при подготовке, и содержит ожидаемое.
+func (s *staged) unchanged() bool {
+	info, e := os.Lstat(s.path)
+	if s.info == nil {
+		return os.IsNotExist(e)
+	}
+	if e != nil || !os.SameFile(info, s.info) {
+		return false
+	}
+	b, e := os.ReadFile(s.path)
+	return e == nil && bytes.Equal(b, s.expected)
+}
+
+func (s *staged) publish() error {
+	if s.info != nil {
+		// Копия, а не перенос: иначе есть окно, когда живого файла нет.
+		f, e := os.OpenFile(s.backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			return e
+		}
+		s.backedUp = true
+		if e = writeSynced(f, s.expected, 0600); e != nil {
+			return e
+		}
+		if e = os.Chtimes(s.backup, s.info.ModTime(), s.info.ModTime()); e != nil {
+			return e
+		}
+	}
+	if e := os.Rename(s.temp, s.path); e != nil {
+		return e
+	}
+	s.temp = ""
+	s.committed = true
+	return nil
+}
+
+func (s *staged) rollback() error {
+	switch {
+	case s.committed && s.info == nil:
+		return os.Remove(s.path)
+	case s.committed:
+		if e := os.Rename(s.backup, s.path); e != nil {
+			return e
+		}
+		return os.Chmod(s.path, s.info.Mode().Perm())
+	case s.backedUp:
+		return os.Remove(s.backup)
+	}
+	return nil
+}
+
+// Всё готовится до публикации. Каждый rename атомарен; при сбое откатываются предыдущие шаги.
+func commit(changes []change) error {
+	var files []*staged
 	defer func() {
-		for _, s := range stagedFiles {
+		for _, s := range files {
 			if s.temp != "" {
 				_ = os.Remove(s.temp)
 			}
 		}
 	}()
+	seen := map[string]bool{}
 	for _, c := range changes {
 		parent, e := resolve(filepath.Dir(c.path))
 		if e != nil {
 			return e
 		}
 		identity := filepath.Join(parent, filepath.Base(c.path))
-		if seenPaths[identity] {
+		if seen[identity] {
 			return errors.New("duplicate installation destination")
 		}
-		seenPaths[identity] = true
+		seen[identity] = true
 		s := &staged{change: c}
-		s.info, err = os.Lstat(c.path)
-		if err != nil && !os.IsNotExist(err) {
-			return err
+		s.info, e = os.Lstat(c.path)
+		if e != nil && !os.IsNotExist(e) {
+			return e
 		}
-		err = nil
-		if c.expect && ((c.expected == nil) != (s.info == nil)) {
-			return errors.New("configuration changed during installation")
+		if e != nil {
+			s.info = nil
+		} else if !s.info.Mode().IsRegular() {
+			return errors.New("expected a regular file")
 		}
-		if s.info != nil {
-			if s.info.Mode()&os.ModeSymlink != 0 {
-				s.priorLink, err = os.Readlink(c.path)
-				if err != nil {
-					return err
-				}
-				if c.link == "" {
-					return errors.New("expected a regular file")
-				}
-				if q, e := resolve(c.path); e == nil {
-					r, e := resolve(c.link)
-					if e == nil && q == r {
-						continue
-					}
-				}
-			} else if s.info.Mode().IsRegular() {
-				s.prior, err = os.ReadFile(c.path)
-				if err != nil {
-					return err
-				}
-				if c.expect && !bytes.Equal(s.prior, c.expected) {
-					return errors.New("configuration changed during installation")
-				}
-				if c.link == "" && bytes.Equal(s.prior, c.data) {
-					continue
-				}
-			} else if c.link == "" {
-				return errors.New("expected a regular file")
-			}
+		if (c.expected == nil) != (s.info == nil) || !s.unchanged() {
+			return errChanged
 		}
-		stagedFiles = append(stagedFiles, s)
+		if s.info == nil || !bytes.Equal(c.expected, c.data) {
+			files = append(files, s)
+		}
 	}
-	// Проверка типов и источников до создания промежуточных файлов.
-	for _, s := range stagedFiles {
-		c := s.change
-		if err = os.MkdirAll(filepath.Dir(c.path), 0700); err != nil {
-			return err
+	for _, s := range files {
+		mode := os.FileMode(0600)
+		dirs := []string{filepath.Dir(s.path)}
+		if s.info != nil {
+			mode = s.info.Mode().Perm()
+			dirs = append(dirs, filepath.Dir(s.backup))
 		}
-		if c.backup != "" && s.info != nil {
-			if err = os.MkdirAll(filepath.Dir(c.backup), 0700); err != nil {
-				return err
+		for _, dir := range dirs {
+			if e := os.MkdirAll(dir, 0700); e != nil {
+				return e
 			}
 		}
-		f, e := os.CreateTemp(filepath.Dir(c.path), "."+filepath.Base(c.path)+".dots-")
+		f, e := os.CreateTemp(filepath.Dir(s.path), "."+filepath.Base(s.path)+".dots-")
 		if e != nil {
 			return e
 		}
 		s.temp = f.Name()
-		if c.link != "" {
-			if e = f.Close(); e != nil {
-				return e
-			}
-			if e = os.Remove(s.temp); e != nil {
-				return e
-			}
-			if e = os.Symlink(c.link, s.temp); e != nil {
-				return e
-			}
-		} else {
-			mode := os.FileMode(0600)
-			if s.info != nil {
-				mode = s.info.Mode().Perm()
-			}
-			if e = f.Chmod(mode); e == nil {
-				_, e = f.Write(c.data)
-			}
-			if e == nil {
-				e = f.Sync()
-			}
-			ce := f.Close()
-			if e != nil {
-				return e
-			}
-			if ce != nil {
-				return ce
-			}
+		if e = writeSynced(f, s.data, mode); e != nil {
+			return e
 		}
 	}
 	// Проверяем все оригиналы до изменения первого.
-	for _, s := range stagedFiles {
-		i, e := os.Lstat(s.path)
-		if s.info == nil {
-			if !os.IsNotExist(e) {
-				return errors.New("configuration changed during installation")
-			}
-			continue
-		}
-		if e != nil || !os.SameFile(i, s.info) {
-			return errors.New("configuration changed during installation")
-		}
-		if s.info.Mode().IsRegular() {
-			b, e := os.ReadFile(s.path)
-			if e != nil || !bytes.Equal(b, s.prior) {
-				return errors.New("configuration changed during installation")
-			}
-		}
-		if s.priorLink != "" {
-			v, e := os.Readlink(s.path)
-			if e != nil || v != s.priorLink {
-				return errors.New("configuration changed during installation")
-			}
+	for _, s := range files {
+		if !s.unchanged() {
+			return errChanged
 		}
 	}
-	finalized := false
-	defer func() {
-		if err != nil && !finalized {
-			for i := len(stagedFiles) - 1; i >= 0; i-- {
-				s := stagedFiles[i]
-				if s.committed && !s.copied {
-					_ = os.RemoveAll(s.path)
-				}
-				if s.moved {
-					if s.copied && !s.committed {
-						_ = os.Remove(s.old)
-						continue
-					}
-					if e := os.Rename(s.old, s.path); e != nil {
-						err = fmt.Errorf("installation failed; rollback failed for %s", filepath.Base(s.path))
-					} else if s.info.Mode().IsRegular() {
-						if e := os.Chmod(s.path, s.info.Mode().Perm()); e != nil {
-							err = errors.New("installation failed; could not restore file permissions")
-						}
-					}
+	for i, s := range files {
+		if e := s.publish(); e != nil {
+			for ; i >= 0; i-- {
+				if re := files[i].rollback(); re != nil {
+					e = fmt.Errorf("installation failed; rollback failed for %s: %w", filepath.Base(files[i].path), e)
 				}
 			}
-		}
-	}()
-	for _, s := range stagedFiles {
-		if s.info != nil {
-			s.old = s.backup
-			if s.old == "" {
-				s.old = s.temp + ".rollback"
-			}
-			if _, e := os.Lstat(s.old); e == nil {
-				return errors.New("backup destination already exists")
-			}
-			if s.info.Mode().IsRegular() {
-				// Сначала копия для отката, затем атомарная замена: перенос живого файла
-				// дал бы окно, когда файла нет.
-				f, e := os.OpenFile(s.old, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-				if e != nil {
-					return e
-				}
-				s.moved = true
-				s.copied = true
-				_, e = f.Write(s.prior)
-				if e == nil {
-					e = f.Sync()
-				}
-				ce := f.Close()
-				if e != nil {
-					return e
-				}
-				if ce != nil {
-					return ce
-				}
-				mode := s.info.Mode().Perm()
-				if s.backupPrivate {
-					mode = 0600
-				}
-				if err = os.Chmod(s.old, mode); err != nil {
-					return err
-				}
-				if err = os.Chtimes(s.old, s.info.ModTime(), s.info.ModTime()); err != nil {
-					return err
-				}
-			} else {
-				if err = os.Rename(s.path, s.old); err != nil {
-					return err
-				}
-				s.moved = true
-			}
-		}
-		if err = os.Rename(s.temp, s.path); err != nil {
-			return err
-		}
-		s.temp = ""
-		s.committed = true
-	}
-	// Публикация завершена. Сбой очистки не должен удалить новые файлы, когда
-	// копия для отката уже удалена.
-	finalized = true
-	for _, s := range stagedFiles {
-		if s.moved && s.backup == "" {
-			if err = os.RemoveAll(s.old); err != nil {
-				return err
-			}
-			s.moved = false
+			return e
 		}
 	}
 	return nil

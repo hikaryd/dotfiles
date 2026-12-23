@@ -5,6 +5,14 @@ local M = {}
 local uv = vim.uv or vim.loop
 local opt_dir = vim.fn.stdpath("data") .. "/site/pack/dots/opt"
 
+local function guarded(what, fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then
+		vim.notify("[pack] " .. what .. ": " .. tostring(err), vim.log.levels.ERROR)
+	end
+	return ok, err
+end
+
 local function repo_name(spec)
 	local src = spec[1] or ""
 	return ((src:match("([^/]+)$") or src):gsub("%.git$", ""))
@@ -37,7 +45,7 @@ local function import_module(mod_path)
 	for _, file in ipairs(files) do
 		local name = file:match("([^/]+)%.lua$")
 		if name and name ~= "init" then
-			local loaded, value = pcall(require, mod_path .. "." .. name)
+			local loaded, value = guarded(name, require, mod_path .. "." .. name)
 			if loaded then
 				vim.list_extend(specs, as_list(value))
 			end
@@ -151,11 +159,11 @@ local function configure(spec)
 		end
 	end
 	if type(spec.config) == "function" then
-		pcall(spec.config, spec, opts)
+		guarded(repo_name(spec), spec.config, spec, opts)
 	elseif spec.opts ~= nil or spec.config == true then
-		local ok, mod = pcall(require, module_name(spec))
+		local ok, mod = guarded(repo_name(spec), require, module_name(spec))
 		if ok and type(mod.setup) == "function" then
-			pcall(mod.setup, opts)
+			guarded(repo_name(spec), mod.setup, opts)
 		end
 	end
 end
@@ -212,7 +220,7 @@ function M.setup(raw_specs)
 	for _, spec in ipairs(specs) do
 		local name = repo_name(spec)
 		if type(spec.init) == "function" then
-			pcall(spec.init, spec)
+			guarded(name, spec.init, spec)
 		end
 		if not is_lazy(spec) then
 			load(name)

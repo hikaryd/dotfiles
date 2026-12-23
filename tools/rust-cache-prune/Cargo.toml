@@ -1,0 +1,15 @@
+[package]
+name = "rust-cache-prune"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "process"] }
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1

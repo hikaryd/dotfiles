@@ -220,7 +220,7 @@ cat <<EOF
 
    Оставлено как есть (удалять по желанию, вручную):
    · LaunchAgents:   ~/Library/LaunchAgents/local.dots.*.plist (выгрузить через launchctl bootout)
-   · собранные .app: ~/Applications/ApolloShell.app, /Applications/{Dimmer,DenoiseWatch}.app,
+   · собранные .app: ~/Applications/{ApolloShell,RustCachePrune}.app, /Applications/{Dimmer,DenoiseWatch}.app,
                      ~/Library/Application Support/ApolloShell/
    · настройки:      defaults delete com.vorssaint.utils
    · Go runtime:     ~/.local/share/dots/bin/dots-tools
@@ -228,7 +228,7 @@ cat <<EOF
    · Antigravity:    ~/.local/bin/agy, ~/.gemini/config/plugins/dots, ~/.local/share/serena, ~/.agy-powerline, ~/.local/share/agy-profiles
    · Pi-Bolt:        ~/.pi-bolt, ~/.local/bin/pi-bolt
    · навыки и MCP:   ~/.agents/skills/, docker image sharp-search
-   · Zathura / Bat:  Cellar-ссылка libpdf-poppler.dylib, ~/.cache/bat
+   · Bat:            ~/.cache/bat
    · rustup/cargo:   cargo uninstall xtop; rustup self uninstall (~/.rustup, ~/.cargo)
    · Homebrew сам:   /opt/homebrew (см. официальный uninstall-скрипт brew)
    · сгенерированные palette-конфиги внутри репозитория

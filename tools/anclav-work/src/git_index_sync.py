@@ -10,13 +10,13 @@ from sync — never touching working-tree files, ORIG_HEAD, manual staged edits,
 """
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import os
 import pathlib
 import pwd
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -36,6 +36,10 @@ IN_PROGRESS_SENTINELS = (
 )
 POLL_INTERVAL_S = 2.0
 GUEST_RETRY_BACKOFF_S = 10.0
+GUEST_RETRY_BACKOFF_MAX_S = 300.0
+INDEX_BACKUPS_PER_REPO = 5
+# `anclav-work _sync-guest-git-index`: VM stopped, or guest repo mid merge/rebase.
+EXIT_SYNC_SKIPPED = 75
 MAX_HEAD_FILE_BYTES = 4096
 MAX_WORKTREE_HASH_BYTES = 32 * 1024 * 1024
 
@@ -268,6 +272,24 @@ def _save_state(path: pathlib.Path, head: str, idx_stat: list[int], ref_ctime_ns
         if fd >= 0:
             os.close(fd)
         pathlib.Path(tmp).unlink(missing_ok=True)
+
+
+def _backup_index(index_path: pathlib.Path, backup_dir: pathlib.Path, prior_sha: str) -> pathlib.Path:
+    backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(backup_dir, 0o700)
+    src = os.open(index_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(src, "rb") as reader:
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(backup_dir))
+        try:
+            with os.fdopen(fd, "wb") as writer:
+                shutil.copyfileobj(reader, writer)
+            dest = backup_dir / f"{time.time_ns():020d}-{prior_sha[:12]}.index"
+            os.replace(tmp, dest)
+        finally:
+            pathlib.Path(tmp).unlink(missing_ok=True)
+    for old in sorted(backup_dir.glob("*.index"))[:-INDEX_BACKUPS_PER_REPO]:
+        old.unlink(missing_ok=True)
+    return dest
 
 
 def _candidate_prior_commits(repo_root: pathlib.Path, saved_head: str | None, cur_head: str) -> list[str]:
@@ -589,8 +611,11 @@ def reconcile_host_repo_index(
         if rt.returncode != 0 or not tmp_idx.is_file():
             return "skip", head
         os.chmod(tmp_idx, orig_mode or 0o644)
+        # A VM commit and a local `git reset HEAD^ -- <path>` right after a commit can look identical here.
+        backup = _backup_index(index_path, state_dir / "index-backups" / st_path.stem, matched_prior)
         os.replace(tmp_idx, index_path)
         tmp_idx = None
+        print(f"git_index_sync: previous index of {repo_root.name} matched {matched_prior[:12]}, saved to {backup}", flush=True)
     except (OSError, subprocess.TimeoutExpired):
         return "skip", head
     finally:
@@ -708,7 +733,7 @@ def _trigger_guest_sync(
     alias: str,
     subrepo: str | None,
     stop_event: threading.Event,
-) -> bool:
+) -> int:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["HOME"] = str(real_home)
     env["ANCLAV_WORK_CONFIG"] = str(cfg_path)
@@ -727,17 +752,17 @@ def _trigger_guest_sync(
             close_fds=True,
         )
     except OSError:
-        return False
+        return 1
 
     deadline = time.monotonic() + 30.0
     try:
         while True:
             rc = proc.poll()
             if rc is not None:
-                return rc == 0
+                return rc
             if stop_event.is_set() or time.monotonic() >= deadline:
                 _kill_proc_group(proc)
-                return False
+                return 1
             stop_event.wait(0.2)
     except BaseException:
         if proc.poll() is None:
@@ -764,7 +789,19 @@ def run_watcher(cfg_path: pathlib.Path, anclav_work_bin: pathlib.Path) -> int:
 
     last_fp: dict[pathlib.Path, tuple] = {}
     last_guest_head: dict[tuple[str, str | None], str] = {}
-    pending_guest_sync: dict[tuple[str, str | None], float] = {}
+    # repo -> (retry_at, delay, head)
+    pending_guest_sync: dict[tuple[str, str | None], tuple[float, float, str]] = {}
+
+    def schedule_retry(repo_key: tuple[str, str | None], head: str, rc: int) -> None:
+        prev = pending_guest_sync.get(repo_key)
+        if rc == EXIT_SYNC_SKIPPED:
+            # Not every end of a skip shows up on the host, so keep a slow retry besides the next change.
+            delay = GUEST_RETRY_BACKOFF_MAX_S
+        elif prev is not None and prev[2] == head:
+            delay = min(prev[1] * 2, GUEST_RETRY_BACKOFF_MAX_S)
+        else:
+            delay = GUEST_RETRY_BACKOFF_S
+        pending_guest_sync[repo_key] = (time.monotonic() + delay, delay, head)
 
     while not stop_event.is_set():
         if ssh_sock.exists():
@@ -804,23 +841,25 @@ def run_watcher(cfg_path: pathlib.Path, anclav_work_bin: pathlib.Path) -> int:
                                     pending_guest_sync.pop(repo_key, None)
                                 else:
                                     # Cold-start (prev is None) or local Mac HEAD move: sync guest .git/index.
-                                    if _trigger_guest_sync(anclav_work_bin, cfg_path, real_home, alias, subrepo, stop_event):
+                                    rc = _trigger_guest_sync(anclav_work_bin, cfg_path, real_home, alias, subrepo, stop_event)
+                                    if rc == 0:
                                         last_guest_head[repo_key] = _read_live_head(repo_root) or head
                                         pending_guest_sync.pop(repo_key, None)
                                     else:
-                                        pending_guest_sync[repo_key] = time.monotonic() + GUEST_RETRY_BACKOFF_S
+                                        schedule_retry(repo_key, head, rc)
                         else:
-                            retry_at = pending_guest_sync.get(repo_key)
-                            if retry_at is not None and time.monotonic() >= retry_at:
+                            pending = pending_guest_sync.get(repo_key)
+                            if pending is not None and time.monotonic() >= pending[0]:
                                 live_head = _read_live_head(repo_root)
                                 if live_head is not None and live_head == last_guest_head.get(repo_key):
                                     pending_guest_sync.pop(repo_key, None)
                                 elif live_head is not None:
-                                    if _trigger_guest_sync(anclav_work_bin, cfg_path, real_home, alias, subrepo, stop_event):
+                                    rc = _trigger_guest_sync(anclav_work_bin, cfg_path, real_home, alias, subrepo, stop_event)
+                                    if rc == 0:
                                         last_guest_head[repo_key] = _read_live_head(repo_root) or live_head
                                         pending_guest_sync.pop(repo_key, None)
                                     else:
-                                        pending_guest_sync[repo_key] = time.monotonic() + GUEST_RETRY_BACKOFF_S
+                                        schedule_retry(repo_key, live_head, rc)
                     except Exception as exc:
                         print(f"git_index_sync: error handling {repo_root.name}: {exc}", file=sys.stderr, flush=True)
                         last_fp.pop(repo_root, None)

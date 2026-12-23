@@ -15,11 +15,9 @@ if [[ $(uname -s) == Darwin ]] && {
 fi
 
 # Recover stale cask receipts without --zap: preserve preferences and user data.
-# The override also allows isolated tests and nonstandard application directories.
-apps=${DOTS_APPLICATIONS_DIR:-/Applications}
-for entry in 'mos:Mos.app' 'duongductrong/snapzy/snapzy:Snapzy.app'; do
+for entry in 'mos:Mos.app' 'snapzy:Snapzy.app'; do
   cask=${entry%:*}
-  app="$apps/${entry#*:}"
+  app="/Applications/${entry#*:}"
   token=${cask##*/}
   grep -Eq "^cask \"($cask|$token)\"" Brewfile || continue
   if brew list --cask "$token" >/dev/null 2>&1; then

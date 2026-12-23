@@ -8,10 +8,7 @@
     },
     "percent": {
       "type": 1
-    },
-    "key":{
-     "Width": 1
-     }
+    }
   },
   "modules": [
     {

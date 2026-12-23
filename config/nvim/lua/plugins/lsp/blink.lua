@@ -101,9 +101,6 @@ return {
       ['<C-k>'] = { 'select_prev', 'fallback' },
       ['<C-j>'] = { 'select_next', 'fallback' },
 
-      ['<S-k>'] = { 'scroll_documentation_up', 'fallback' },
-      ['<S-j>'] = { 'scroll_documentation_down', 'fallback' },
-
       ['<C-e>'] = { 'hide', 'fallback' },
 
       ['<CR>'] = { 'select_and_accept', 'fallback' },

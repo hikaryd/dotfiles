@@ -49,9 +49,6 @@ fade_duration_ms = 180.0
 [settings.gestures]
 enabled = false
 
-[settings.window_snapping]
-drag_swap_fraction = 0.1
-
 [settings.drag_drop]
 # Keep mouse dragging, but hide the blue drop-target overlay.
 preview = false

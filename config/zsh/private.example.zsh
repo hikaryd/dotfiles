@@ -1,8 +1,7 @@
 # Личные настройки: ~/.config/dots/private.zsh; заполните свои значения.
 # Храните вне Git, права файла — 600.
 
-# Интерактивный prompt и уведомления
-# export DOTS_USE_STARSHIP=1
+# Уведомления
 # export DOTS_NOTIFY=0
 
 # Локальный VLESS-прокси
@@ -17,6 +16,5 @@
 # export GEMINI_MODEL=""
 # export OPENAI_BASE_URL="https://gateway.example/v1/account/gateway/openai"
 
-# Тесты и VPN
+# Тесты
 # export PYTEST_XDIST_AUTO_NUM_WORKERS=4
-# export VPN_ENV="/etc/sing-box/vpn.env"

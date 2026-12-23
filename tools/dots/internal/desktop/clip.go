@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"math/big"
 	"os"
 	"os/signal"
 	"regexp"
@@ -142,27 +141,6 @@ func readJSONValue(d *json.Decoder, depth int) (any, error) {
 		if checkedText(x) != nil {
 			return nil, invalidClip
 		}
-	case json.Number:
-		if strings.ContainsAny(string(x), ".eE") {
-			n, e := x.Float64()
-			if e != nil || math.IsInf(n, 0) {
-				return nil, invalidClip
-			}
-			format := byte('e')
-			if n == 0 || math.Abs(n) >= 1e-4 && math.Abs(n) < 1e16 {
-				format = 'f'
-			}
-			normalized := strconv.FormatFloat(n, format, -1, 64)
-			if !strings.ContainsAny(normalized, ".e") {
-				normalized += ".0"
-			}
-			return json.Number(normalized), nil
-		}
-		integer, ok := new(big.Int).SetString(string(x), 10)
-		if !ok {
-			return nil, invalidClip
-		}
-		return json.Number(integer.String()), nil
 	}
 	return t, nil
 }
@@ -191,7 +169,7 @@ func redactValue(v any, keys []string) any {
 		for i, p := range x {
 			redact := false
 			for _, k := range keys {
-				if foldKey(k) == foldKey(p.k) {
+				if strings.EqualFold(k, p.k) {
 					redact = true
 					break
 				}
@@ -347,35 +325,6 @@ func clipboardRead() ([]byte, error) {
 	}
 	return []byte(r.out), nil
 }
-func changeCount() (string, error) {
-	r, e := captureCommand(5*time.Second, 100, "", nil, "osascript", "-l", "JavaScript", "-e", "ObjC.import('AppKit'); $.NSPasteboard.generalPasteboard.changeCount")
-	s := strings.TrimSpace(r.out)
-	if e != nil || r.code != 0 || !regexp.MustCompile(`^[0-9]{1,20}$`).MatchString(s) {
-		return "", errors.New("Недоступен changeCount clipboard: запись отменена.")
-	}
-	return s, nil
-}
-func clipboardSnapshot(expected string) ([]byte, string, error) {
-	n, e := changeCount()
-	if e != nil {
-		return nil, "", e
-	}
-	if expected != "" && expected != n {
-		return nil, "", errors.New("Clipboard изменился после чтения: запись отменена.")
-	}
-	b, e := clipboardRead()
-	if e != nil {
-		return nil, "", e
-	}
-	after, e := changeCount()
-	if e != nil {
-		return nil, "", e
-	}
-	if after != n {
-		return nil, "", errors.New("Clipboard изменился во время чтения: запись отменена.")
-	}
-	return b, n, nil
-}
 func preview(s string) string {
 	r := []rune(s)
 	suffix := ""
@@ -427,13 +376,8 @@ func clipRun(args []string) int {
 		mode = clipModes[i]
 	}
 	var original, source []byte
-	generation := ""
-	if o.flag("--stdout") {
-		if !o.flag("--stdin") {
-			original, e = clipboardRead()
-		}
-	} else {
-		original, generation, e = clipboardSnapshot("")
+	if !o.flag("--stdout") || !o.flag("--stdin") {
+		original, e = clipboardRead()
 	}
 	if e != nil {
 		return fail("dots clip", e)
@@ -464,7 +408,7 @@ func clipRun(args []string) int {
 			return 130
 		}
 	}
-	current, _, e := clipboardSnapshot(generation)
+	current, e := clipboardRead()
 	if e != nil {
 		return fail("dots clip", e)
 	}

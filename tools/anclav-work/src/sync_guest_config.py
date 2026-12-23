@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import ctypes
 from datetime import datetime, timezone
-import errno
 import fnmatch
 import hashlib
 import io
@@ -1807,7 +1806,7 @@ if __name__ == "__main__":
 """
 
 GUEST_APPLY_PY = r"""
-import base64, fcntl, io, json, os, pathlib, re, shutil, stat, sys, tarfile, tempfile
+import atexit, base64, fcntl, hashlib, io, json, os, pathlib, re, shutil, stat, sys, tarfile, tempfile
 
 os.umask(0o077)
 payload = json.loads(sys.stdin.read())
@@ -1860,51 +1859,6 @@ def replace_marked_block(text: str, start: str, end: str, block: str) -> str:
         return pre.rstrip("\n") + ("\n\n" if pre.strip() else "") + block + "\n" + post.lstrip("\n")
     return text.rstrip("\n") + ("\n\n" if text.strip() else "") + block + "\n"
 
-ssh_dir = home / ".ssh"
-ssh_dir.mkdir(mode=0o700, exist_ok=True)
-os.chmod(ssh_dir, 0o700)
-atomic_write(ssh_dir / "config", payload["ssh_config"], 0o600)
-wanted_pubs = set(payload.get("ssh_pub_files", {}).keys())
-for existing_pub in sorted(ssh_dir.glob("*.pub")):
-    if existing_pub.name not in wanted_pubs and not existing_pub.is_symlink():
-        existing_pub.unlink(missing_ok=True)
-for name, content in payload.get("ssh_pub_files", {}).items():
-    if "/" in name or name in (".", ".."):
-        continue
-    mode = 0o600 if "known_hosts" in name else 0o644
-    atomic_write(ssh_dir / name, content, mode)
-conf_d = ssh_dir / "conf.d"
-wanted_confs = set(payload.get("ssh_conf_files", {}).keys())
-if conf_d.is_dir():
-    for existing_conf in sorted(conf_d.glob("*.local.conf")):
-        if existing_conf.name not in wanted_confs and not existing_conf.is_symlink():
-            existing_conf.unlink(missing_ok=True)
-if wanted_confs:
-    conf_d.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(conf_d, 0o700)
-    for name, content in payload["ssh_conf_files"].items():
-        if "/" in name or name in (".", ".."):
-            continue
-        atomic_write(conf_d / name, content, 0o600)
-if payload["known_hosts"]:
-    kh = ssh_dir / "known_hosts"
-    if kh.is_symlink():
-        raise RuntimeError(f"Refusing symlink target: {kh}")
-    existing = kh.read_text(encoding="utf-8").splitlines() if kh.exists() else []
-    merged = list(dict.fromkeys(existing + payload["known_hosts"].splitlines()))
-    atomic_write(kh, "\n".join(merged) + "\n", 0o600)
-
-git_dir = home / ".config/git"
-git_dir.mkdir(parents=True, exist_ok=True)
-atomic_write(home / ".gitconfig", payload["gitconfig"], 0o644)
-if payload["git_personal"]:
-    atomic_write(git_dir / "personal.inc", payload["git_personal"], 0o644)
-git_ignore_path = git_dir / "ignore"
-if payload.get("git_ignore") is not None:
-    atomic_write(git_ignore_path, payload["git_ignore"], 0o644)
-elif git_ignore_path.exists() and not git_ignore_path.is_symlink():
-    git_ignore_path.unlink(missing_ok=True)
-
 def ensure_safe_dir(path: pathlib.Path, mode: int = 0o700) -> None:
     rel = path.relative_to(home)
     cur_path = home
@@ -1939,6 +1893,141 @@ def is_safe_existing_dir(path: pathlib.Path) -> bool:
 
 claude_dir = home / ".claude"
 ensure_safe_dir(claude_dir, 0o700)
+
+def file_sha(path: pathlib.Path) -> str | None:
+    if path.is_symlink() or not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def payload_hashes() -> dict:
+    out = {}
+    for prefix, files in (("ssh", "ssh_pub_files"), ("ssh/conf.d", "ssh_conf_files")):
+        for name, content in payload.get(files, {}).items():
+            out[f"{prefix}/{name}"] = [hashlib.sha256(content.encode("utf-8")).hexdigest()]
+    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(payload["assets_tar_b64"])), mode="r:gz") as tar:
+        for m in tar.getmembers():
+            if m.isfile():
+                out[m.name] = [hashlib.sha256(tar.extractfile(m).read()).hexdigest()]
+    return out
+
+# Only content this sync wrote itself may be deleted; everything else belongs to the guest user.
+hashes_path = claude_dir / ".anclav-synced-hashes.json"
+prev_hashes = {k: v for k, v in (load_json_dict(hashes_path, strict=False) or {}).items() if isinstance(v, list)}
+cur_hashes = payload_hashes()
+
+def save_hashes(hashes: dict) -> None:
+    atomic_write(hashes_path, json.dumps(hashes, indent=2, ensure_ascii=False, sort_keys=True) + "\n", 0o600)
+
+# Until the sync completes, both the old and the new content count as ours.
+save_hashes({k: sorted({*prev_hashes.get(k, []), *cur_hashes.get(k, [])}) for k in {*prev_hashes, *cur_hashes}})
+
+def is_synced(path: pathlib.Path, rel: str) -> bool:
+    return file_sha(path) in prev_hashes.get(rel, ())
+
+guest_backup = None
+set_aside_names = []
+
+def report_set_aside() -> None:
+    if set_aside_names:
+        print(
+            f"Guest sync: moved {len(set_aside_names)} guest-only or guest-edited entries to {guest_backup}: "
+            + ", ".join(set_aside_names),
+            file=sys.stderr,
+        )
+
+atexit.register(report_set_aside)
+
+def set_aside(path: pathlib.Path, rel: str) -> None:
+    global guest_backup
+    if guest_backup is None:
+        guest_backup = pathlib.Path(tempfile.mkdtemp(prefix=".anclav-guest-backup.", dir=str(claude_dir)))
+    dest = guest_backup / rel
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_dir() and not path.is_symlink():
+        # Moving a directory to another parent needs write access to the directory itself.
+        path.chmod(path.stat().st_mode | 0o700)
+    shutil.move(str(path), str(dest))
+    set_aside_names.append(rel)
+
+def keep_guest_changes(old: pathlib.Path, new: pathlib.Path, rel: str) -> None:
+    for entry in sorted(old.iterdir()):
+        name_rel, target = f"{rel}/{entry.name}", new / entry.name
+        if entry.is_dir() and not entry.is_symlink():
+            if target.is_dir() and not target.is_symlink():
+                keep_guest_changes(entry, target, name_rel)
+            elif os.path.lexists(target) or any(k.startswith(name_rel + "/") for k in prev_hashes):
+                if not only_synced(entry, name_rel):
+                    set_aside(entry, name_rel)
+            else:
+                entry.rename(target)
+        elif is_synced(entry, name_rel):
+            continue
+        elif os.path.lexists(target):
+            sha = file_sha(entry)
+            if sha is None or sha != file_sha(target):
+                set_aside(entry, name_rel)
+        elif name_rel in prev_hashes:
+            set_aside(entry, name_rel)
+        else:
+            entry.rename(target)
+
+def only_synced(tree: pathlib.Path, rel: str) -> bool:
+    return all(
+        only_synced(p, f"{rel}/{p.name}") if p.is_dir() and not p.is_symlink() else is_synced(p, f"{rel}/{p.name}")
+        for p in tree.iterdir()
+    )
+
+def make_way(target: pathlib.Path, content: bytes, rel: str) -> None:
+    if os.path.lexists(target) and file_sha(target) != hashlib.sha256(content).hexdigest() and not is_synced(target, rel):
+        set_aside(target, rel)
+
+ssh_dir = home / ".ssh"
+ssh_dir.mkdir(mode=0o700, exist_ok=True)
+os.chmod(ssh_dir, 0o700)
+atomic_write(ssh_dir / "config", payload["ssh_config"], 0o600)
+wanted_pubs = set(payload.get("ssh_pub_files", {}).keys())
+for existing_pub in sorted(ssh_dir.glob("*.pub")):
+    if existing_pub.name not in wanted_pubs and is_synced(existing_pub, f"ssh/{existing_pub.name}"):
+        existing_pub.unlink(missing_ok=True)
+for name, content in payload.get("ssh_pub_files", {}).items():
+    if "/" in name or name in (".", ".."):
+        continue
+    mode = 0o600 if "known_hosts" in name else 0o644
+    make_way(ssh_dir / name, content.encode("utf-8"), f"ssh/{name}")
+    atomic_write(ssh_dir / name, content, mode)
+conf_d = ssh_dir / "conf.d"
+wanted_confs = set(payload.get("ssh_conf_files", {}).keys())
+if conf_d.is_dir():
+    for existing_conf in sorted(conf_d.glob("*.local.conf")):
+        if existing_conf.name not in wanted_confs and is_synced(existing_conf, f"ssh/conf.d/{existing_conf.name}"):
+            existing_conf.unlink(missing_ok=True)
+if wanted_confs:
+    conf_d.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(conf_d, 0o700)
+    for name, content in payload["ssh_conf_files"].items():
+        if "/" in name or name in (".", ".."):
+            continue
+        make_way(conf_d / name, content.encode("utf-8"), f"ssh/conf.d/{name}")
+        atomic_write(conf_d / name, content, 0o600)
+if payload["known_hosts"]:
+    kh = ssh_dir / "known_hosts"
+    if kh.is_symlink():
+        raise RuntimeError(f"Refusing symlink target: {kh}")
+    existing = kh.read_text(encoding="utf-8").splitlines() if kh.exists() else []
+    merged = list(dict.fromkeys(existing + payload["known_hosts"].splitlines()))
+    atomic_write(kh, "\n".join(merged) + "\n", 0o600)
+
+git_dir = home / ".config/git"
+git_dir.mkdir(parents=True, exist_ok=True)
+atomic_write(home / ".gitconfig", payload["gitconfig"], 0o644)
+if payload["git_personal"]:
+    atomic_write(git_dir / "personal.inc", payload["git_personal"], 0o644)
+git_ignore_path = git_dir / "ignore"
+if payload.get("git_ignore") is not None:
+    atomic_write(git_ignore_path, payload["git_ignore"], 0o644)
+elif git_ignore_path.exists() and not git_ignore_path.is_symlink():
+    git_ignore_path.unlink(missing_ok=True)
+
 settings_path = claude_dir / "settings.json"
 current_settings = load_json_dict(settings_path, strict=True)
 
@@ -2107,13 +2196,23 @@ if prev_manifest is not None:
         for k in MANIFEST_KINDS
     }
 else:
-    prev_sets = {
-        "rules": list_existing_entries(claude_dir / "rules", md_only=True),
-        "agents": list_existing_entries(claude_dir / "agents", md_only=True),
-        "commands": set(),
-        "skills": list_existing_entries(claude_dir / "skills", exclude=CS_MANAGED_SKILLS),
-        "gemini_skills": list_existing_entries(home / ".gemini/config/skills"),
-    }
+    prev_sets = {k: set() for k in cur_sets}
+# An interrupted sync leaves names that only the hashes know about.
+for rel in prev_hashes:
+    kind, _, rest = rel.partition("/")
+    name = rest.partition("/")[0]
+    if kind in prev_sets and is_safe_asset_name(name):
+        prev_sets[kind].add(name)
+if prev_manifest is None:
+    # Without a manifest, leftovers of older syncs and the guest's own files look the same: move them aside.
+    for kind, src_dir, names in (
+        ("rules", claude_dir / "rules", list_existing_entries(claude_dir / "rules", md_only=True)),
+        ("agents", claude_dir / "agents", list_existing_entries(claude_dir / "agents", md_only=True)),
+        ("skills", claude_dir / "skills", list_existing_entries(claude_dir / "skills", exclude=CS_MANAGED_SKILLS)),
+        ("gemini_skills", home / ".gemini/config/skills", list_existing_entries(home / ".gemini/config/skills")),
+    ):
+        for n in sorted(names - cur_sets[kind] - prev_sets[kind]):
+            set_aside(src_dir / n, f"{kind}/{n}")
 
 tar_bytes = base64.b64decode(payload["assets_tar_b64"])
 flat_files = {"rules": {}, "agents": {}, "commands": {}}
@@ -2146,11 +2245,15 @@ with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tar:
         if flat_files[kind] or to_prune:
             ensure_safe_dir(dst_dir, 0o700)
         for fname, content in flat_files[kind].items():
-            atomic_write_bytes(dst_dir / fname, content, 0o600)
+            target, rel = dst_dir / fname, f"{kind}/{fname}"
+            make_way(target, content, rel)
+            atomic_write_bytes(target, content, 0o600)
         for stale in sorted(to_prune):
-            target = dst_dir / stale
-            if target.is_symlink() or target.is_file():
-                target.unlink(missing_ok=True)
+            target, rel = dst_dir / stale, f"{kind}/{stale}"
+            if is_synced(target, rel):
+                target.unlink()
+            elif os.path.lexists(target):
+                set_aside(target, rel)
 
     for kind, dst_dir, members, protected in (
         ("skills", claude_dir / "skills", skill_members, CS_MANAGED_SKILLS),
@@ -2159,6 +2262,11 @@ with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tar:
         to_prune = (prev_sets[kind] - cur_sets[kind]) - protected
         if kind == "skills" or members or to_prune:
             ensure_safe_dir(dst_dir, 0o700)
+        # Leftovers of an interrupted sync.
+        for old in sorted(dst_dir.glob(".anclav-*.bak.*")):
+            set_aside(old, f"{kind}/{old.name[1:]}")
+        for old in dst_dir.glob(f".anclav-{kind}-stage.*"):
+            shutil.rmtree(old)
         if members:
             stage = pathlib.Path(tempfile.mkdtemp(prefix=f".anclav-{kind}-stage.", dir=str(dst_dir)))
             try:
@@ -2168,10 +2276,10 @@ with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tar:
                     staged = stage / sname
                     if not staged.is_dir():
                         continue
-                    target = dst_dir / sname
+                    target, rel = dst_dir / sname, f"{kind}/{sname}"
                     backup = None
                     if target.is_symlink() or target.is_file():
-                        target.unlink()
+                        set_aside(target, rel)
                     elif target.is_dir():
                         backup = pathlib.Path(tempfile.mkdtemp(prefix=f".anclav-{sname}.bak.", dir=str(dst_dir)))
                         backup.rmdir()
@@ -2183,22 +2291,28 @@ with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tar:
                             backup.rename(target)
                         raise
                     if backup is not None and backup.exists():
-                        shutil.rmtree(backup)
+                        try:
+                            keep_guest_changes(backup, target, rel)
+                            shutil.rmtree(backup)
+                        except OSError as exc:
+                            print(f"Guest sync: could not merge {rel}: {exc}", file=sys.stderr)
+                            set_aside(backup, f"{kind}/{backup.name[1:]}")
             finally:
                 if stage.exists():
                     shutil.rmtree(stage)
-        for stale in sorted(to_prune):
-            target = dst_dir / stale
-            if target.is_symlink() or target.is_file():
-                target.unlink(missing_ok=True)
-            elif target.is_dir():
+        for stale in sorted((prev_sets[kind] - cur_sets[kind]) - protected):
+            target, rel = dst_dir / stale, f"{kind}/{stale}"
+            if target.is_dir() and not target.is_symlink() and only_synced(target, rel):
                 shutil.rmtree(target)
+            elif os.path.lexists(target):
+                set_aside(target, rel)
 
 atomic_write(
     manifest_path,
     json.dumps({k: sorted(v) for k, v in cur_sets.items()}, indent=2, ensure_ascii=False) + "\n",
     0o600,
 )
+save_hashes(cur_hashes)
 
 agents_dir = home / ".agents"
 ensure_safe_dir(agents_dir, 0o700)
@@ -2533,5 +2647,8 @@ def sync_into_guest(
     )
     if r.returncode != 0:
         raise RuntimeError(f"Guest config sync failed ({r.returncode}):\n{r.stderr}\n{r.stdout}")
+    for line in r.stderr.splitlines()[:50]:
+        if line.strip():
+            print(_sanitize_terminal_text(line, max_len=8000), file=sys.stderr)
     if r.stdout.strip():
         print(r.stdout.strip())

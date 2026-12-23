@@ -33,7 +33,8 @@ _zcompdump_recent=("${_zcompdump}"(N.mh-24))
 if (( ${#_zcompdump_recent} )); then
   compinit -C -d "$_zcompdump"
 else
-  compinit -d "$_zcompdump"
+  # Неизменившийся dump compinit не перезаписывает: без touch кэш навсегда считается старым.
+  compinit -d "$_zcompdump" && touch "$_zcompdump"
 fi
 
 # Keep the completion dispatcher resident in long-lived tmux shells. Homebrew
@@ -102,31 +103,12 @@ if [[ -o interactive ]]; then
   add-zsh-hook precmd _dots-notify-precmd
 fi
 
-# Native prompt avoids a Starship process on every redraw. Set
-# DOTS_USE_STARSHIP=1 before starting zsh to restore the full Starship prompt.
-# При повторном source оставляем только выбранный prompt provider.
-autoload -Uz add-zsh-hook
-add-zsh-hook -d precmd prompt_starship_precmd
-add-zsh-hook -d preexec prompt_starship_preexec
-add-zsh-hook -d precmd _dots-prompt-precmd
-add-zsh-hook -d preexec _dots-prompt-preexec
-if [[ "${DOTS_USE_STARSHIP:-0}" == 1 ]]; then
-  _starship_cache="$HOME/.cache/starship-init.zsh"
-  if [[ ! -s "$_starship_cache" || "$(command -v starship)" -nt "$_starship_cache" ]]; then
-    mkdir -p "$HOME/.cache"
-    starship init zsh --print-full-init > "$_starship_cache" 2>/dev/null
-  fi
-  [[ -s "$_starship_cache" ]] && source "$_starship_cache"
-  unset _starship_cache
-else
-  [[ "${RPROMPT-}" == '$('*starship*' prompt --right '*')' ]] && RPROMPT=
-  setopt PROMPT_SUBST
-  zmodload zsh/datetime
-  autoload -Uz add-zsh-hook _dots-prompt-find-git-dir _dots-prompt-precmd _dots-prompt-preexec
-  add-zsh-hook preexec _dots-prompt-preexec
-  add-zsh-hook precmd _dots-prompt-precmd
-  PROMPT="%F{${dots_color[muted]}}󰀵 %f%F{${dots_color[fg]}}%5~ %f"$'\n'"%F{${dots_color[accent]}}>%f "
-fi
+setopt PROMPT_SUBST
+zmodload zsh/datetime
+autoload -Uz add-zsh-hook _dots-prompt-find-git-dir _dots-prompt-precmd _dots-prompt-preexec
+add-zsh-hook preexec _dots-prompt-preexec
+add-zsh-hook precmd _dots-prompt-precmd
+PROMPT="%F{${dots_color[muted]}}󰀵 %f%F{${dots_color[fg]}}%5~ %f"$'\n'"%F{${dots_color[accent]}}>%f "
 
 # These integrations must exist before ZLE draws its first editable line.
 # Registering a line-init hook from inside .zshrc is one prompt too late: the

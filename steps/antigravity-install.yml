@@ -61,24 +61,7 @@
       description: Плагин Antigravity (навыки, правила, субагент и MCP)
       stdout: true
       stderr: true
-    - command: |
-        npx --yes agy-powerline@2.1.1 init --yes && python3 -I - <<'PY'
-        # init pins the versioned Cellar node, which brew upgrade deletes; point at the stable opt link instead.
-        import json, os, re, tempfile
-        path = os.path.expanduser('~/.gemini/antigravity-cli/settings.json')
-        with open(path) as f:
-            settings = json.load(f)
-        command = settings['statusLine']['command']
-        fixed = re.sub(r"^'([^']*)/Cellar/node/[^'/]+/bin/node'", r"'\1/opt/node/bin/node'", command)
-        if fixed != command:
-            settings['statusLine']['command'] = fixed
-            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
-            os.fchmod(fd, os.stat(path).st_mode & 0o777)
-            with os.fdopen(fd, 'w') as f:
-                json.dump(settings, f, indent=2, ensure_ascii=False)
-                f.write('\n')
-            os.replace(tmp, path)
-        PY
+    - command: npx --yes agy-powerline@3.2.0 init --yes
       description: Статуслайн agy (agy-powerline)
       stdout: true
       stderr: true

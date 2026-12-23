@@ -22,17 +22,17 @@ jq -r '.["ca.pem"]' "$creds_file" > "$ca_file"
 jq -r '.["cert.pem"]' "$creds_file" > "$cert_file"
 jq -r '.["key.pem"]' "$creds_file" > "$key_file"
 
-local -a args=(
-  -b "$brokers" -t "$topic" -P
-  -X "security.protocol=ssl"
-  -X "ssl.ca.location=$ca_file"
-  -X "ssl.certificate.location=$cert_file"
-  -X "ssl.key.location=$key_file"
-)
+# Файл вместо -X: иначе пароль ключа виден в ps.
+local conf_file="$temp_dir/kcat.conf"
+{
+  print -r -- "security.protocol=ssl"
+  print -r -- "ssl.ca.location=$ca_file"
+  print -r -- "ssl.certificate.location=$cert_file"
+  print -r -- "ssl.key.location=$key_file"
+  jq -r '.["kafka.keystore.keypasswd"] // empty | "ssl.key.password=" + .' "$creds_file"
+} > "$conf_file"
 
-local key_passwd
-key_passwd="$(jq -r '.["kafka.keystore.keypasswd"] // empty' "$creds_file")"
-[[ -n "$key_passwd" ]] && args+=(-X "ssl.key.password=$key_passwd")
+local -a args=(-F "$conf_file" -b "$brokers" -t "$topic" -P)
 
 if [[ -n "$message" ]]; then
   echo "$message" | kcat "${args[@]}"

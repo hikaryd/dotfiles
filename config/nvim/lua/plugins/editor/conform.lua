@@ -1,6 +1,6 @@
 return {
   'stevearc/conform.nvim',
-  event = 'BufWritePre',
+  event = 'VeryLazy',
   config = function()
     local conform = require 'conform'
 
@@ -16,8 +16,8 @@ return {
         toml = { 'taplo' },
       },
       format_on_save = {
-        timeout_ms = 100,
-        lsp_fallback = true,
+        timeout_ms = 500,
+        lsp_format = 'fallback',
       },
     }
   end,

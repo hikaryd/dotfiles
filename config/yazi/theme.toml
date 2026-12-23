@@ -124,11 +124,9 @@ title   = { fg = "#ffc799", bold = true }
 hovered = { fg = "#ffc799", underline = true }
 
 [help]
-on      = { fg = "#6fd1c4" }
-run     = { fg = "#b0b0b0" }
-desc    = { fg = "#ececec" }
+chord   = { fg = "#6fd1c4" }
+action  = { fg = "#ececec" }
 hovered = { fg = "#ececec", bg = "#2a2a2a", bold = true }
-footer  = { fg = "#ffc799", bg = "#101010" }
 
 [filetype]
 rules = [
@@ -145,7 +143,8 @@ rules = [
 ]
 
 [git]
-modified  = { fg = "#ffc799" }
+unstaged  = { fg = "#ffc799" }
+staged    = { fg = "#99ffe4" }
 added     = { fg = "#99ffe4" }
 untracked = { fg = "#a0a0a0" }
 ignored   = { fg = "#a0a0a0" }
@@ -153,7 +152,8 @@ deleted   = { fg = "#ff8080" }
 updated   = { fg = "#ffc799" }
 unknown   = { fg = "#a0a0a0" }
 clean     = { fg = "#99ffe4" }
-modified_sign  = "•"
+unstaged_sign  = "•"
+staged_sign    = "✚"
 added_sign     = "✚"
 untracked_sign = "?"
 ignored_sign   = ""

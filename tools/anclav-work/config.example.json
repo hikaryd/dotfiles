@@ -47,6 +47,7 @@
       "enabled": true,
       "kind": "stdio",
       "guest_port": 18767,
+      "max_concurrency": 4,
       "command": "/usr/local/bin/docker",
       "args": [
         "run",
