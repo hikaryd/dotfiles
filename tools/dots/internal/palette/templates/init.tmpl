@@ -2,7 +2,7 @@
 -- Do not edit by hand. Plugins are installed via `ya pkg` / dotbot (steps/tools.yml).
 
 -- Rounded borders around the parent / current / preview panes.
-pcall(function() require("full-border"):setup({ type = ui.Border.ROUNDED }) end)
+pcall(function() require("full-border"):setup() end)
 
 -- Git status signs in the file list.
 pcall(function() require("git"):setup() end)
