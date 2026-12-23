@@ -29,7 +29,8 @@ anclav-work: изолированная Debian 13 microVM для Claude Code и 
                                      обновить git/SSH/MCP/правила/команды/скиллы/статусбар/автообновление Claude/профили agy и туннели в VM
   anclav-work update-claude [--if-running] [--force]
                                      проверить и обновить Claude Code в VM (также обновляется автоматически по systemd-таймеру claude-code-update.timer)
-  anclav-work status | verify        статус и сквозная проверка изоляции/прокси/Git/MCP
+  anclav-work status | check-host | verify
+                                     статус, проверка отсутствия claude на Mac и сквозная проверка VM/прокси/Git/MCP
   anclav-work down [--vm]            остановить мосты (с --vm также остановить VM)
 
 Карантин правок из VM (.git/hooks, .claude/settings*.json, .mcp.json):

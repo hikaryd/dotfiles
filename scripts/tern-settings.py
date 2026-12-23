@@ -75,8 +75,10 @@ def merge(current, applied, wanted, path=""):
 wanted = {} if args.remove else load(args.source)
 if not wanted and not args.remove:
     sys.exit(f"tern-settings: нет настроек в {args.source}")
-if wanted.get("shell", "").startswith("~/"):
-    wanted["shell"] = os.path.expanduser(wanted["shell"])
+for key in ("shell", "agent_command"):
+    value = wanted.get(key)
+    if isinstance(value, str) and value.startswith("~/"):
+        wanted[key] = os.path.expanduser(value)
 settings, applied = load(target), load(applied_path)
 before = json.dumps(settings, sort_keys=True)
 owned = merge(settings, applied, wanted)

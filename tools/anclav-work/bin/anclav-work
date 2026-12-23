@@ -14,6 +14,7 @@ import pwd
 import re
 import selectors
 import shlex
+import shutil
 import signal
 import socket
 import stat
@@ -2301,10 +2302,204 @@ def _is_macho_file(path: pathlib.Path) -> bool:
         return False
 
 
+def _same_file(a: pathlib.Path | None, b: pathlib.Path | None) -> bool:
+    if a is None or b is None:
+        return False
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _strip_shell_command_prefixes(tokens: list[str]) -> list[str]:
+    cur = list(tokens)
+    for _ in range(16):
+        i = 0
+        spliced = False
+        while i < len(cur):
+            tok = cur[i]
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok):
+                i += 1
+                continue
+            low = os.path.basename(tok).lower()
+            if low == "env":
+                i += 1
+                while i < len(cur) and (
+                    cur[i].startswith("-") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", cur[i])
+                ):
+                    arg = cur[i]
+                    if arg == "--":
+                        i += 1
+                        break
+                    if arg in ("-u", "-C", "-P") and i + 1 < len(cur):
+                        i += 2
+                        continue
+                    # Handle -S <str>, -S<str>, and bundled flags like -iS <str> / -iS<str>.
+                    if arg.startswith("-") and not arg.startswith("--") and "S" in arg[1:]:
+                        s_idx = arg.index("S", 1)
+                        prefix_flags = arg[:s_idx]
+                        tail_after_s = arg[s_idx + 1 :]
+                        if tail_after_s:
+                            payload, next_i = tail_after_s, i + 1
+                        elif i + 1 < len(cur):
+                            payload, next_i = cur[i + 1], i + 2
+                        else:
+                            i += 1
+                            continue
+                        try:
+                            split_args = shlex.split(payload)
+                        except ValueError:
+                            split_args = payload.split()
+                        rebuilt = ["env"]
+                        if len(prefix_flags) > 1:
+                            rebuilt.append(prefix_flags)
+                        rebuilt.extend(split_args)
+                        rebuilt.extend(cur[next_i:])
+                        cur = rebuilt
+                        spliced = True
+                        break
+                    i += 1
+                if spliced:
+                    break
+                continue
+            if low == "exec":
+                i += 1
+                while i < len(cur) and cur[i].startswith("-"):
+                    if cur[i] == "--":
+                        i += 1
+                        break
+                    if cur[i] == "-a" and i + 1 < len(cur):
+                        i += 2
+                    else:
+                        i += 1
+                continue
+            if low in ("command", "builtin"):
+                i += 1
+                while i < len(cur) and cur[i].startswith("-"):
+                    if cur[i] == "--":
+                        i += 1
+                        break
+                    i += 1
+                continue
+            break
+        if not spliced:
+            return cur[i:]
+    return cur
+
+
+_TERN_ACP_VALUE_FLAGS = frozenset({
+    "--resume", "--fork", "--model", "--effort", "--mode", "--prompt", "--add-dir", "--typed", "--handoff",
+})
+
+
+def _parse_tern_acp_invocation(tokens: list[str], *, ps_unquoted: bool = False) -> tuple[bool, str | None]:
+    stripped = _strip_shell_command_prefixes(tokens)
+    if len(stripped) < 2 or os.path.basename(stripped[0]).lower() != "tern":
+        return False, None
+    i = 1
+    while i < len(stripped) and stripped[i].startswith("-"):
+        i += 1
+    if i >= len(stripped) or stripped[i] != "acp":
+        return False, None
+    i += 1
+    typed_agent: str | None = None
+    positional_agent: str | None = None
+    saw_prompt_before_agent = False
+    while i < len(stripped):
+        tok = stripped[i]
+        if tok == "--":
+            if i + 1 < len(stripped) and positional_agent is None:
+                positional_agent = stripped[i + 1]
+            break
+        if tok.startswith("--typed="):
+            typed_agent = tok.split("=", 1)[1]
+            i += 1
+            continue
+        if tok == "--typed" and i + 1 < len(stripped):
+            typed_agent = stripped[i + 1]
+            i += 2
+            continue
+        if tok == "--prompt" and i + 1 < len(stripped):
+            if positional_agent is None:
+                saw_prompt_before_agent = True
+            i += 2
+            continue
+        if tok in _TERN_ACP_VALUE_FLAGS and i + 1 < len(stripped):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if positional_agent is None:
+            positional_agent = tok
+            if not (ps_unquoted and saw_prompt_before_agent):
+                break
+        elif ps_unquoted and saw_prompt_before_agent and tok.lower() == "claude":
+            positional_agent = tok
+            break
+        i += 1
+    return True, (typed_agent if typed_agent is not None else positional_agent)
+
+
+def _resolve_command_path(cfg: dict, raw_cmd: str, search_path: str) -> pathlib.Path | None:
+    if "/" in raw_cmd or raw_cmd == "~" or raw_cmd.startswith("~/"):
+        cand = expand_host_path(cfg, raw_cmd)
+        try:
+            return cand.resolve(strict=True)
+        except OSError:
+            return None
+    found = shutil.which(raw_cmd, path=search_path)
+    if not found:
+        return None
+    try:
+        return pathlib.Path(found).resolve(strict=True)
+    except OSError:
+        return None
+
+
+_HOST_CLAUDE_ARTIFACT_RE = re.compile(
+    r"claude-agent-acp|claude-agent-sdk|@anthropic-ai/claude-code|[/\\]claude-acp\b|\bclaude-acp\b",
+    re.I,
+)
+
+
+def _check_tokens_for_local_claude(
+    cfg: dict,
+    tokens: list[str],
+    search_path: str,
+    aclaude_target: pathlib.Path | None,
+) -> str | None:
+    is_acp, acp_id = _parse_tern_acp_invocation(tokens)
+    if is_acp and (not acp_id or acp_id.lower() == "claude"):
+        return "launches local ACP claude"
+    if any(_HOST_CLAUDE_ARTIFACT_RE.search(t) for t in tokens):
+        return "invokes local Claude ACP/CLI"
+    stripped = _strip_shell_command_prefixes(tokens)
+    if not stripped:
+        return None
+    first = stripped[0]
+    first_low = os.path.basename(first).lower()
+    first_path_low = str(expand_host_path(cfg, first)).lower()
+    if "/.local/share/claude/versions/" in first_path_low or "/.claude/local/claude" in first_path_low:
+        return "launches local native claude binary"
+    if first_low in ("claude-code", "claude-agent-acp", "claude-acp"):
+        return f"launches local {first_low}"
+    if first_low in ("claude", "aclaude"):
+        r_cmd = _resolve_command_path(cfg, first, search_path)
+        if not _same_file(r_cmd, aclaude_target):
+            return f"points to non-VM {first_low} ({first!r} -> {r_cmd})"
+    if first_low in ("npx", "bunx", "pnpx", "node", "bun", "deno") and any(
+        "claude" in t.lower() for t in stripped[1:]
+    ):
+        return "runs local JS Claude launcher"
+    return None
+
+
 def cmd_check_host(cfg: dict) -> int:
     real_home = pathlib.Path(cfg["real_home"]).resolve()
     dots_dir = pathlib.Path(cfg["dots_dir"]).resolve()
     aclaude_path = real_home / ".local/share/anclav-work/bin/aclaude"
+    anclav_work_path = real_home / ".local/share/anclav-work/bin/anclav-work"
     dots_zsh_path = dots_dir / "scripts/dots-zsh"
     zsh_bridge_dir = (real_home / ".cache/dots/zsh-bridge/bin").resolve()
     issues: list[str] = []
@@ -2320,21 +2515,38 @@ def cmd_check_host(cfg: dict) -> int:
             aclaude_target = None
 
     try:
+        anclav_work_target = anclav_work_path.resolve(strict=True)
+    except OSError:
+        anclav_work_target = None
+        issues.append(f"missing anclav-work launcher: {anclav_work_path}")
+    else:
+        if not anclav_work_target.is_file() or not os.access(anclav_work_target, os.X_OK) or _is_macho_file(anclav_work_target):
+            issues.append(f"unsafe anclav-work launcher (expected executable script): {anclav_work_target}")
+            anclav_work_target = None
+
+    try:
         dots_zsh_target = dots_zsh_path.resolve(strict=True)
         if not dots_zsh_target.is_file() or _is_macho_file(dots_zsh_target):
             dots_zsh_target = None
     except OSError:
         dots_zsh_target = None
 
-    local_claude = real_home / ".local/bin/claude"
-    if not os.path.lexists(local_claude):
-        issues.append(f"missing claude wrapper symlink: {local_claude}")
-    elif aclaude_target is not None:
-        try:
-            if local_claude.resolve(strict=True) != aclaude_target:
-                issues.append(f"{local_claude} does not point to {aclaude_target}")
-        except OSError:
-            issues.append(f"broken symlink: {local_claude}")
+    for link_name, expected in (
+        ("claude", aclaude_target),
+        ("aclaude", aclaude_target),
+        ("anclav-work", anclav_work_target),
+    ):
+        link_path = real_home / ".local/bin" / link_name
+        if not os.path.lexists(link_path):
+            issues.append(f"missing VM wrapper symlink: {link_path}")
+        elif expected is not None:
+            try:
+                resolved_link = link_path.resolve(strict=True)
+            except OSError:
+                issues.append(f"broken symlink: {link_path}")
+            else:
+                if not _same_file(resolved_link, expected):
+                    issues.append(f"{link_path} does not point to {expected}")
 
     bin_dirs: list[pathlib.Path] = []
     for raw in os.environ.get("PATH", "").split(os.pathsep):
@@ -2367,19 +2579,20 @@ def cmd_check_host(cfg: dict) -> int:
             if match.is_dir():
                 bin_dirs.append(match)
 
-    seen_dirs: set[str] = set()
+    seen_dir_ids: set[tuple[int, int]] = set()
     for d in bin_dirs:
-        key = str(d)
-        if key in seen_dirs:
-            continue
-        seen_dirs.add(key)
         try:
             d_resolved = d.resolve(strict=True)
+            d_st = d_resolved.stat()
         except OSError:
             continue
-        if not d_resolved.is_dir():
+        if not stat.S_ISDIR(d_st.st_mode):
             continue
-        for name in ("claude", "claude-code"):
+        dir_id = (d_st.st_dev, d_st.st_ino)
+        if dir_id in seen_dir_ids:
+            continue
+        seen_dir_ids.add(dir_id)
+        for name in ("claude", "claude-code", "claude-agent-acp", "claude-acp", "aclaude"):
             cand = d / name
             try:
                 st = cand.lstat()
@@ -2387,31 +2600,46 @@ def cmd_check_host(cfg: dict) -> int:
                 continue
             if stat.S_ISDIR(st.st_mode):
                 continue
-            if name == "claude-code":
-                issues.append(f"unexpected host claude-code entry: {cand}")
+            if name in ("claude-code", "claude-agent-acp", "claude-acp"):
+                issues.append(f"unexpected host {name} entry: {cand}")
                 continue
             try:
                 resolved = cand.resolve(strict=True)
             except OSError:
-                issues.append(f"broken claude symlink: {cand}")
+                issues.append(f"broken {name} symlink: {cand}")
                 continue
-            allowed = (aclaude_target is not None and resolved == aclaude_target) or (
-                dots_zsh_target is not None and resolved == dots_zsh_target and d_resolved == zsh_bridge_dir
-            )
+            if name == "aclaude":
+                allowed = _same_file(resolved, aclaude_target)
+            else:
+                allowed = _same_file(resolved, aclaude_target) or (
+                    _same_file(resolved, dots_zsh_target) and _same_file(d_resolved, zsh_bridge_dir)
+                )
             if not allowed:
-                issues.append(f"non-VM claude executable on host: {cand} -> {resolved}")
+                issues.append(f"non-VM {name} executable on host: {cand} -> {resolved}")
 
     forbidden_paths = [
         real_home / ".claude/local/claude",
         real_home / ".local/share/claude",
+        real_home / ".local/share/claude-agent-acp",
         real_home / "Library/Application Support/Tern/agents/claude",
         pathlib.Path("/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code"),
         pathlib.Path("/usr/local/lib/node_modules/@anthropic-ai/claude-code"),
         real_home / ".npm-global/lib/node_modules/@anthropic-ai/claude-code",
         real_home / ".bun/install/global/node_modules/@anthropic-ai/claude-code",
+        pathlib.Path("/opt/homebrew/lib/node_modules/@agentclientprotocol/claude-agent-acp"),
+        pathlib.Path("/usr/local/lib/node_modules/@agentclientprotocol/claude-agent-acp"),
+        real_home / ".npm-global/lib/node_modules/@agentclientprotocol/claude-agent-acp",
+        real_home / ".bun/install/global/node_modules/@agentclientprotocol/claude-agent-acp",
         pathlib.Path("/opt/homebrew/Caskroom/claude-code"),
         pathlib.Path("/usr/local/Caskroom/claude-code"),
     ]
+    for pattern in (
+        ".nvm/versions/node/*/lib/node_modules/@anthropic-ai/claude-code",
+        ".nvm/versions/node/*/lib/node_modules/@agentclientprotocol/claude-agent-acp",
+        ".fnm/node-versions/*/installation/lib/node_modules/@anthropic-ai/claude-code",
+        ".fnm/node-versions/*/installation/lib/node_modules/@agentclientprotocol/claude-agent-acp",
+    ):
+        forbidden_paths.extend(sorted(real_home.glob(pattern)))
     for fp in forbidden_paths:
         if os.path.lexists(fp):
             issues.append(f"host Claude installation present: {fp}")
@@ -2419,15 +2647,33 @@ def cmd_check_host(cfg: dict) -> int:
     tern_agents = real_home / "Library/Application Support/Tern/agents"
     if tern_agents.is_dir():
         for pat in (
-            "*/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*",
+            "*/node_modules/@anthropic-ai/claude-agent-sdk*",
             "*/node_modules/@agentclientprotocol/claude-agent-acp",
+            "*/node_modules/.bin/claude-acp",
         ):
             for match in sorted(tern_agents.glob(pat)):
                 issues.append(f"Tern local Claude ACP artifact present: {match}")
 
+    search_path = os.pathsep.join([
+        str(real_home / ".local/bin"),
+        os.environ.get("PATH", ""),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+    ])
+    tern_app_installed = any(
+        p.is_dir() for p in (pathlib.Path("/Applications/Tern.app"), real_home / "Applications/Tern.app")
+    )
     tern_settings = real_home / "Library/Application Support/Tern/settings.json"
     tern_note = "absent"
-    if os.path.lexists(tern_settings):
+    if not os.path.lexists(tern_settings):
+        if tern_app_installed:
+            issues.append(
+                f"Tern.app is installed without {tern_settings} (agents.auto_acp defaults to active; run scripts/tern-install.sh)"
+            )
+            tern_note = "missing"
+    else:
         try:
             tdata = json.loads(tern_settings.read_text(encoding="utf-8"))
             if not isinstance(tdata, dict):
@@ -2437,45 +2683,88 @@ def cmd_check_host(cfg: dict) -> int:
             tern_note = "invalid"
         else:
             agents_cfg = tdata.get("agents")
-            auto_acp = bool(agents_cfg.get("auto_acp")) if isinstance(agents_cfg, dict) else False
-            if auto_acp:
-                issues.append("Tern agents.auto_acp is enabled (intercepts claude locally via ACP)")
+            auto_acp_val = agents_cfg.get("auto_acp") if isinstance(agents_cfg, dict) else None
+            if auto_acp_val is not False:
+                issues.append(
+                    "Tern agents.auto_acp must be explicitly false (omitted/null/true intercepts claude locally via ACP)"
+                )
+            custom_first_by_id: dict[str, dict] = {}
+            custom_counts: dict[str, int] = {}
+            raw_custom = agents_cfg.get("custom") if isinstance(agents_cfg, dict) else None
+            if isinstance(raw_custom, list):
+                for entry in raw_custom:
+                    if not isinstance(entry, dict):
+                        continue
+                    cid = entry.get("id")
+                    if isinstance(cid, str) and cid:
+                        custom_first_by_id.setdefault(cid, entry)
+                        custom_counts[cid] = custom_counts.get(cid, 0) + 1
+
+            def _is_vm_claude_entry(entry: dict) -> bool:
+                c_cmd = entry.get("command")
+                if not isinstance(c_cmd, str) or not c_cmd.strip():
+                    return False
+                resolved_c = _resolve_command_path(cfg, c_cmd, search_path)
+                return _same_file(resolved_c, aclaude_target)
+
+            if isinstance(raw_custom, list):
+                for idx, entry in enumerate(raw_custom):
+                    if not isinstance(entry, dict):
+                        continue
+                    cid = str(entry.get("id") or f"#{idx}")
+                    cname = str(entry.get("name", ""))
+                    is_claude_named = "claude" in cid.lower() or "claude" in cname.lower()
+                    if _is_vm_claude_entry(entry):
+                        continue
+                    c_cmd = entry.get("command")
+                    c_args = entry.get("args")
+                    args_list = [str(a) for a in c_args] if isinstance(c_args, list) else []
+                    if is_claude_named:
+                        issues.append(
+                            f"Tern custom agent {cid!r} does not launch VM Claude bridge: {c_cmd!r} {args_list!r}"
+                        )
+                    elif isinstance(c_cmd, str) and c_cmd.strip():
+                        reason = _check_tokens_for_local_claude(
+                            cfg, [c_cmd, *args_list], search_path, aclaude_target
+                        )
+                        if reason is not None:
+                            issues.append(f"Tern custom agent {cid!r} {reason}: {c_cmd!r} {args_list!r}")
+
+            for cid, count in custom_counts.items():
+                if count > 1:
+                    issues.append(f"Tern agents.custom has duplicate id {cid!r} ({count} entries)")
+
             agent_cmd = tdata.get("agent_command")
-            if isinstance(agent_cmd, str):
-                if re.search(r"\btern\s+acp\s+claude\b|claude-agent-acp", agent_cmd, re.I):
-                    issues.append(f"Tern agent_command launches local ACP claude: {agent_cmd!r}")
+            if isinstance(agent_cmd, str) and agent_cmd.strip():
+                try:
+                    tokens = shlex.split(agent_cmd)
+                except ValueError:
+                    tokens = agent_cmd.split()
+                is_acp, acp_id = _parse_tern_acp_invocation(tokens)
+                if is_acp:
+                    if not acp_id or acp_id.lower() == "claude":
+                        issues.append(f"Tern agent_command launches local ACP claude: {agent_cmd!r}")
+                    elif acp_id not in custom_first_by_id and "claude" in acp_id.lower():
+                        issues.append(f"Tern agent_command references unknown custom ACP agent {acp_id!r}")
                 else:
-                    try:
-                        tokens = shlex.split(agent_cmd)
-                    except ValueError:
-                        tokens = agent_cmd.split()
-                    if tokens:
-                        first = tokens[0]
-                        if os.path.basename(first) in ("claude", "claude-code"):
-                            cand_path = expand_host_path(cfg, first)
-                            try:
-                                r_cmd = cand_path.resolve(strict=True)
-                            except OSError:
-                                r_cmd = None
-                            if r_cmd is not None and r_cmd != aclaude_target:
-                                issues.append(f"Tern agent_command points to non-VM claude: {first!r}")
-                tern_note = f"agent_command={agent_cmd!r}, auto_acp={auto_acp}"
+                    reason = _check_tokens_for_local_claude(cfg, tokens, search_path, aclaude_target)
+                    if reason is not None:
+                        issues.append(f"Tern agent_command {reason}: {agent_cmd!r}")
+                tern_note = f"agent_command={agent_cmd!r}, auto_acp={auto_acp_val}"
             else:
-                tern_note = f"agent_command=unset, auto_acp={auto_acp}"
+                tern_note = f"agent_command=unset, auto_acp={auto_acp_val}"
 
     try:
         ps_comm = subprocess.run(
             ["/bin/ps", "-axww", "-o", "pid=,comm="],
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
             timeout=5,
         )
         ps_args = subprocess.run(
             ["/bin/ps", "-axww", "-o", "pid=,args="],
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
             timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -2485,12 +2774,12 @@ def cmd_check_host(cfg: dict) -> int:
             issues.append("failed to inspect host processes (ps exited non-zero)")
         else:
             args_by_pid: dict[int, str] = {}
-            for line in ps_args.stdout.splitlines():
+            for line in ps_args.stdout.decode("utf-8", errors="replace").splitlines():
                 parts = line.strip().split(None, 1)
                 if len(parts) == 2 and parts[0].isdigit():
                     args_by_pid[int(parts[0])] = parts[1]
             self_pid = os.getpid()
-            for line in ps_comm.stdout.splitlines():
+            for line in ps_comm.stdout.decode("utf-8", errors="replace").splitlines():
                 parts = line.strip().split(None, 1)
                 if len(parts) != 2 or not parts[0].isdigit():
                     continue
@@ -2498,16 +2787,37 @@ def cmd_check_host(cfg: dict) -> int:
                 if pid == self_pid:
                     continue
                 comm = parts[1].strip()
-                base = os.path.basename(comm)
+                comm_low = comm.lower()
+                base_low = os.path.basename(comm).lower()
                 cmdline = args_by_pid.get(pid, "")
-                if base in ("claude", "claude-code"):
-                    issues.append(f"native claude process running on host: pid={pid} ({comm})")
-                elif base == "tern" and re.search(r"\bacp\s+claude\b", cmdline):
-                    issues.append(f"Tern ACP claude process running on host: pid={pid}")
-                elif base in ("node", "bun", "deno") and re.search(
-                    r"claude-agent-acp|claude-agent-sdk-darwin|@anthropic-ai/claude-code", cmdline
+                is_claude_desktop = comm_low.endswith("/claude.app/contents/macos/claude")
+                if (base_low in ("claude", "claude-code", "claude-agent-acp", "claude-acp") and not is_claude_desktop) or (
+                    "/.local/share/claude/versions/" in comm_low or "/.claude/local/claude" in comm_low
                 ):
-                    issues.append(f"host JS runtime running Claude Code/ACP: pid={pid} ({base})")
+                    issues.append(f"native claude process running on host: pid={pid} ({comm})")
+                elif base_low == "tern":
+                    rest = cmdline[len(comm) :].lstrip() if cmdline.startswith(comm) else cmdline
+                    try:
+                        tail_tokens = shlex.split(rest)
+                    except ValueError:
+                        tail_tokens = rest.split()
+                    p_tokens = ["tern", *tail_tokens] if cmdline.startswith(comm) else tail_tokens
+                    is_acp, acp_id = _parse_tern_acp_invocation(p_tokens, ps_unquoted=True)
+                    if is_acp and acp_id is not None and acp_id.lower() == "claude":
+                        issues.append(f"Tern local ACP claude process running on host: pid={pid}")
+                elif base_low in ("node", "bun", "deno"):
+                    rest = cmdline[len(comm) :].lstrip() if cmdline.startswith(comm) else cmdline
+                    try:
+                        js_args = shlex.split(rest)
+                    except ValueError:
+                        js_args = rest.split()
+                    js_has_claude_script = any(
+                        os.path.basename(tok).lower() in ("claude", "claude-code", "claude-agent-acp", "claude-acp")
+                        and not tok.startswith("-")
+                        for tok in js_args
+                    )
+                    if _HOST_CLAUDE_ARTIFACT_RE.search(cmdline) or js_has_claude_script:
+                        issues.append(f"host JS runtime running Claude Code/ACP: pid={pid} ({base_low})")
 
     if issues:
         for item in issues:

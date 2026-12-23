@@ -20,6 +20,7 @@
   "crash_reports": false,
   "native_prompt": false,
   "shell": "~/.local/libexec/dots/nu",
+  "agent_command": "~/.local/bin/aclaude",
   "agents": {
     "auto_acp": false
   },
