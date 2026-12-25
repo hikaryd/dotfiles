@@ -1,5 +1,5 @@
 - shell:
     - command: bash tools/anclav-work/install.sh
-      description: Локальная обвязка anclav-work (aclaude, ashell, abrowser, MCP-мост, SSH-фильтр)
+      description: Локальная обвязка anclav-work (aclaude, ashell, abrowser, afiles, awt, MCP-мост, SSH-фильтр)
       stdout: true
       stderr: true

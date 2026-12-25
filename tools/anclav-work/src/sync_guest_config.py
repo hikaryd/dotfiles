@@ -1666,6 +1666,17 @@ def main() -> int:
     podman_sock = pathlib.Path(f"/run/user/{os.getuid()}/podman/podman.sock")
     if podman_sock.is_socket():
         env["DOCKER_HOST"] = f"unix://{podman_sock}"
+    clip_sock = real_home / ".cache/anclav-work/clipboard-image.sock"
+    wl_paste = real_home / ".local/bin/wl-paste"
+    if (
+        clip_sock.is_socket()
+        and wl_paste.is_file()
+        and not env.get("WAYLAND_DISPLAY")
+        and not env.get("DISPLAY")
+    ):
+        # agy skips SSH clipboard reads without a display env var; WAYLAND_DISPLAY
+        # avoids advertising a fake X11 DISPLAY to child tools or breaking OSC 52 /copy.
+        env["WAYLAND_DISPLAY"] = "anclav-clip"
     base_path = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
     prefix_dirs = [
         str(real_home / ".local/bin"),
@@ -1695,17 +1706,17 @@ if __name__ == "__main__":
 
 GUEST_XCLIP_SHIM = r"""#!/usr/bin/env python3
 # anclav-work managed xclip shim
-# Read-only image clipboard shim for Claude Code inside anclav VM.
-import pathlib, re, socket, sys, time
+# Read-only image clipboard shim for Claude Code (xclip) and Antigravity (wl-paste) inside anclav VM.
+import os, pathlib, pwd, re, socket, sys, time
 
-SOCK = pathlib.Path.home() / ".cache/anclav-work/clipboard-image.sock"
+SOCK = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache/anclav-work/clipboard-image.sock"
 MAX_PNG_BYTES = 20 * 1024 * 1024
 MAX_TARGETS_BYTES = 1024
 TOTAL_DEADLINE_S = 12.0
 OK_HDR_RE = re.compile(r"^OK ([0-9]{1,9})$")
 
 
-def parse_args(argv):
+def parse_xclip_args(argv):
     selection = "primary"
     output = False
     target = None
@@ -1736,9 +1747,38 @@ def parse_args(argv):
     return target
 
 
-def query(cmd: bytes, max_bytes: int) -> bytes | None:
+def parse_wl_paste_args(argv):
+    list_types = False
+    mime = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--list-types", "-l"):
+            list_types = True
+        elif a in ("--no-newline", "-n"):
+            pass
+        elif a in ("--type", "-t"):
+            if i + 1 >= len(argv) or mime is not None:
+                return None
+            mime = argv[i + 1]
+            i += 1
+        elif a.startswith("--type="):
+            if mime is not None:
+                return None
+            mime = a.split("=", 1)[1]
+        else:
+            return None
+        i += 1
+    if list_types and mime is None:
+        return "TARGETS"
+    if not list_types and mime == "image/png":
+        return "image/png"
+    return None
+
+
+def query(cmd: bytes, max_bytes: int) -> tuple[str, bytes]:
     if not SOCK.exists():
-        return None
+        return ("err", b"")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     deadline = time.monotonic() + TOTAL_DEADLINE_S
     try:
@@ -1750,53 +1790,59 @@ def query(cmd: bytes, max_bytes: int) -> bytes | None:
         while len(hdr) < 64:
             left = deadline - time.monotonic()
             if left <= 0:
-                return None
+                return ("err", b"")
             s.settimeout(left)
             ch = s.recv(1)
             if not ch:
-                return None
+                return ("err", b"")
             if ch == b"\n":
                 saw_nl = True
                 break
             hdr.extend(ch)
         if not saw_nl:
-            return None
+            return ("err", b"")
         try:
             line = hdr.decode("ascii")
         except UnicodeDecodeError:
-            return None
+            return ("err", b"")
+        if line == "EMPTY":
+            return ("empty", b"")
         m = OK_HDR_RE.match(line)
         if not m:
-            return None
+            return ("err", b"")
         length = int(m.group(1))
         if length <= 0 or length > max_bytes:
-            return None
+            return ("err", b"")
         out = bytearray()
         while len(out) < length:
             left = deadline - time.monotonic()
             if left <= 0:
-                return None
+                return ("err", b"")
             s.settimeout(left)
             chunk = s.recv(min(65536, length - len(out)))
             if not chunk:
-                return None
+                return ("err", b"")
             out.extend(chunk)
-        return bytes(out)
+        return ("ok", bytes(out))
     except (OSError, ValueError):
-        return None
+        return ("err", b"")
     finally:
         s.close()
 
 
 def main() -> int:
-    target = parse_args(sys.argv[1:])
+    is_wl = os.path.basename(sys.argv[0]) == "wl-paste"
+    target = parse_wl_paste_args(sys.argv[1:]) if is_wl else parse_xclip_args(sys.argv[1:])
     if target is None:
         return 1
     if target == "TARGETS":
-        data = query(b"TARGETS", MAX_TARGETS_BYTES)
+        status, data = query(b"TARGETS", MAX_TARGETS_BYTES)
     else:
-        data = query(b"PNG", MAX_PNG_BYTES)
-    if not data:
+        status, data = query(b"PNG", MAX_PNG_BYTES)
+    if status != "ok" or not data:
+        if status == "empty":
+            msg = "Nothing is copied\n" if is_wl else f"Error: target {target} not available\n"
+            sys.stderr.write(msg)
         return 1
     sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
@@ -2811,16 +2857,17 @@ if claude_skills.is_dir():
 
 local_bin = home / ".local/bin"
 ensure_safe_dir(local_bin, 0o700)
-xclip_path = local_bin / "xclip"
-if payload.get("xclip_shim"):
-    atomic_write(xclip_path, payload["xclip_shim"], 0o700)
-elif xclip_path.is_file() and not xclip_path.is_symlink():
-    try:
-        head = xclip_path.read_bytes()[:256]
-    except OSError:
-        head = b""
-    if b"# anclav-work managed xclip shim" in head:
-        xclip_path.unlink(missing_ok=True)
+for shim_name in ("xclip", "wl-paste"):
+    shim_path = local_bin / shim_name
+    if payload.get("xclip_shim"):
+        atomic_write(shim_path, payload["xclip_shim"], 0o700)
+    elif shim_path.is_file() and not shim_path.is_symlink():
+        try:
+            head = shim_path.read_bytes()[:256]
+        except OSError:
+            head = b""
+        if b"# anclav-work managed xclip shim" in head:
+            shim_path.unlink(missing_ok=True)
 
 claude_timer_summary = ""
 if payload.get("claude_update_vm_script"):

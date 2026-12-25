@@ -2151,6 +2151,76 @@ def cmd_shell(cfg: dict, project: str | None, remote_cmd: list[str] | None = Non
     return 0
 
 
+def cmd_files(cfg: dict, start_path: str | None = None, dest_path: str | None = None) -> int:
+    if not vm_running(cfg):
+        print(
+            f"Профиль anclav '{cfg['profile']}' не запущен. Запусти: anclav-work up",
+            file=sys.stderr,
+        )
+        return 1
+    from files_tui import run_files_tui
+
+    meta = profile_meta(cfg)
+    guest_user = meta["device"]["user"]
+    return run_files_tui(
+        anclav_bin=cfg["anclav_bin"],
+        profile=cfg["profile"],
+        env=anclav_env(cfg),
+        guest_user=guest_user,
+        real_home=cfg["real_home"],
+        start_path=start_path,
+        dest_path=dest_path,
+    )
+
+
+def cmd_worktree(cfg: dict, argv: list[str]) -> int:
+    from worktree_tool import run_worktree_cli
+
+    exec_cmd: list[str] | None = None
+    if "--" in argv:
+        sep = argv.index("--")
+        exec_cmd = argv[sep + 1 :]
+        argv = argv[:sep]
+        if not exec_cmd:
+            print("После `--` укажи команду для запуска в worktree.", file=sys.stderr)
+            return 2
+
+    p = argparse.ArgumentParser(
+        prog="awt",
+        description="Detached Mac-worktree для сборки и проверки веток из anclav VM.",
+    )
+    p.add_argument("target", nargs="*", help="[проект] [ветка]")
+    p.add_argument("-u", "--update", action="store_true", help="обновить текущий -mac worktree до свежих коммитов сохранённой ветки")
+    p.add_argument("--rm", "--clean", dest="remove", action="store_true", help="удалить -mac worktree")
+    p.add_argument("--ls", "--status", dest="list_status", action="store_true", help="список активных -mac worktree")
+    p.add_argument("--path", dest="print_path", action="store_true", help="создать/обновить и вывести путь")
+    p.add_argument("-o", "--open", dest="open_finder", action="store_true", help="создать/обновить и открыть в Finder")
+    p.add_argument("-f", "--force", action="store_true", help="переключить или удалить даже при грязном -mac worktree")
+    p.add_argument("--name", dest="suffix", default=None, help="суффикс для отдельного worktree (<repo>-mac-<name>)")
+    ns = p.parse_args(argv)
+
+    meta = profile_meta(cfg)
+    guest_user = meta["device"]["user"]
+    ssh_cmd = ssh_base_cmd(cfg, extra_opts=["-o", "ConnectTimeout=4"])[0] if vm_running(cfg) else None
+    return run_worktree_cli(
+        meta=meta,
+        guest_user=guest_user,
+        profile=cfg["profile"],
+        real_home=cfg["real_home"],
+        ssh_cmd=ssh_cmd,
+        env=anclav_env(cfg),
+        args=ns.target,
+        remove=ns.remove,
+        update=ns.update,
+        list_status=ns.list_status,
+        print_path=ns.print_path,
+        open_finder=ns.open_finder,
+        force=ns.force,
+        suffix=ns.suffix,
+        exec_cmd=exec_cmd,
+    )
+
+
 def cmd_import_sessions(
     cfg: dict,
     project: str | None,
@@ -3170,6 +3240,8 @@ def main() -> int:
         return cmd_shell(cfg, project, ["claude", *extra])
     if len(sys.argv) >= 2 and sys.argv[1] == "agy":
         return _handle_agy_cli(cfg, sys.argv[2:])
+    if len(sys.argv) >= 2 and sys.argv[1] == "worktree":
+        return cmd_worktree(cfg, sys.argv[2:])
 
     parser = argparse.ArgumentParser(prog="anclav-work", description="Manage the anclav work sandbox.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -3208,6 +3280,11 @@ def main() -> int:
     p_imp.add_argument("--force", action="store_true")
     p_br = sub.add_parser("browser")
     p_br.add_argument("url", nargs="?")
+    p_files = sub.add_parser("files")
+    p_files.add_argument("path", nargs="?")
+    p_files.add_argument("--dest", "-d", dest="dest", default=None)
+    p_wt = sub.add_parser("worktree")
+    p_wt.add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("_tunnel-supervisor")
     p_sgi = sub.add_parser("_sync-guest-git-index")
     p_sgi.add_argument("--subrepo", default=None)
@@ -3277,6 +3354,8 @@ def main() -> int:
         if ns.url:
             args.extend(["--url", ns.url])
         run_anclav(cfg, *args)
+    elif ns.cmd == "files":
+        return cmd_files(cfg, start_path=ns.path, dest_path=ns.dest)
     elif ns.cmd == "shell":
         return cmd_shell(cfg, ns.project)
     return 0
