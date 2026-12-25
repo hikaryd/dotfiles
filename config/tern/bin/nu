@@ -1,3 +1,13 @@
 #!/bin/sh
 # Tern включает интеграцию только для шелла с именем nu, а dots-nu ещё готовит команды из zsh.
+# История панели (copy_mode в плагине dots) идёт мимо nu: его запуск заметен при открытии.
+previous='' last=''
+for argument do previous=$last last=$argument; done
+case "$previous $last" in
+  "-c exec nvim -u "*)
+    PATH="$HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
+    export PATH
+    exec /bin/sh -c "$last"
+    ;;
+esac
 exec "$HOME/.local/bin/dots-terminal" --shell "$@"

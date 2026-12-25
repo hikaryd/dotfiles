@@ -1,6 +1,8 @@
 return {
   'saghen/blink.cmp',
-  build = 'cargo build --release',
+  build = function()
+    require('blink.cmp').build():wait()
+  end,
   event = 'InsertEnter',
   dependencies = {
     'saghen/blink.lib',

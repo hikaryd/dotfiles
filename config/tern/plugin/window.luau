@@ -244,10 +244,11 @@ command("refs", "Ссылки на экране…", "link", function(cx)
 		popup(cx, "sh -c 'dots refs --stdin < \"" .. file .. "\"'")
 	end
 end)
+-- Начало "exec nvim -u " узнаёт config/tern/bin/nu и запускает команду без nu.
 command("copy_mode", "История панели в nvim", "file", function(cx)
 	local file = save_text(cx, 2000)
 	if file then
-		popup(cx, "nvim -R '+$' '" .. file .. "'")
+		popup(cx, "exec nvim -u '" .. HOME .. "/.config/nvim/history.lua' --noplugin -n -i NONE -R '+$' '" .. file .. "'")
 	end
 end)
 command("gitui", "gitui", "branch", function(cx)
