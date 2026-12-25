@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Не даёт экранам гаснуть, пока в ApolloShell включён Keep Awake: сам он удерживает от сна только систему.
+set -uo pipefail
+
+holder=""
+release() {
+    if [[ -n "$holder" ]]; then kill "$holder" 2>/dev/null; fi
+    holder=""
+}
+trap release EXIT
+trap 'exit 0' HUP INT TERM
+
+while true; do
+    pid="$(pmset -g assertions | sed -nE 's/^ *pid ([0-9]+)\(ApolloShell\):.* PreventUserIdleSystemSleep .*/\1/p' | head -n 1)"
+    if [[ -z "$pid" ]]; then
+        release
+    elif [[ -z "$holder" ]] || ! kill -0 "$holder" 2>/dev/null; then
+        caffeinate -d -w "$pid" &
+        holder=$!
+    fi
+    # В фоне, чтобы TERM сработал сразу, а не после sleep.
+    sleep 10 &
+    wait $!
+done

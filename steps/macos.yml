@@ -46,6 +46,11 @@
         esac
     - description: "Tinycast на Option+A"
       command: build/bin/dots-tools setup tinycast-hotkey
+    # До ApolloShell: его кнопка в баре появляется, только если приложение уже собрано.
+    - description: "RadioPanel.app: Wi-Fi и Bluetooth из бара"
+      command: scripts/swift-app.sh radio
+      stdout: true
+      stderr: true
     - description: "ApolloShell: релиз, кнопка строки меню и автозапуск"
       command: scripts/apolloshell-install.sh
       stdout: true

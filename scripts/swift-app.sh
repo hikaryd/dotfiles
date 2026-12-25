@@ -10,7 +10,12 @@ case "$TOOL" in
     denoise-watch)
         NAME="DenoiseWatch" ACCESS="микрофону"
         EXTRA_KEYS='<key>NSMicrophoneUsageDescription</key><string>denoise-mic чистит микрофон для звонков через BlackHole.</string>' ;;
-    *) echo "Использование: swift-app.sh dimmer|denoise-watch [--force]" >&2; exit 2 ;;
+    radio)
+        NAME="RadioPanel" ACCESS="Bluetooth и геолокации"
+        EXTRA_KEYS='<key>NSBluetoothAlwaysUsageDescription</key><string>Панель в баре включает Bluetooth и подключает устройства.</string>
+    <key>NSLocationUsageDescription</key><string>Без геолокации macOS скрывает имена сетей Wi-Fi.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>Без геолокации macOS скрывает имена сетей Wi-Fi.</string>' ;;
+    *) echo "Использование: swift-app.sh dimmer|denoise-watch|radio [--force]" >&2; exit 2 ;;
 esac
 SRC="$BASEDIR/tools/$TOOL/main.swift"
 APP="/Applications/$NAME.app"

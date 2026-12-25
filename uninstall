@@ -234,11 +234,11 @@ cat <<EOF
 
    Оставлено как есть (удалять по желанию, вручную):
    · LaunchAgents:   ~/Library/LaunchAgents/local.dots.*.plist (выгрузить через launchctl bootout)
-   · собранные .app: ~/Applications/{ApolloShell,RustCachePrune}.app, /Applications/{Dimmer,DenoiseWatch}.app,
+   · собранные .app: ~/Applications/{ApolloShell,RustCachePrune}.app, /Applications/{Dimmer,DenoiseWatch,RadioPanel}.app,
                      ~/Library/Application Support/ApolloShell/
    · настройки:      defaults delete com.vorssaint.utils
    · Go runtime:     ~/.local/share/dots/bin/dots-tools
-   · Claude / Anclav: ~/.local/share/anclav-work, ~/.config/anclav-work, ~/.local/bin/{aclaude,ashell,abrowser,anclav-work,agy1,agy2,claude}
+   · Claude / Anclav: ~/.local/share/anclav-work, ~/.config/anclav-work, ~/.local/bin/{aclaude,ashell,abrowser,afiles,awt,anclav-work,agy1,agy2,claude}
    · Antigravity:    ~/.local/bin/agy, ~/.gemini/config/plugins/dots, ~/.local/share/serena, ~/.agy-powerline, ~/.local/share/agy-profiles
    · Pi-Bolt:        ~/.pi-bolt, ~/.local/bin/pi-bolt
    · навыки и MCP:   ~/.agents/skills/, docker image sharp-search

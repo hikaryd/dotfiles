@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ставит релизный ApolloShell (дальше он обновляется сам), раскладывает конфиг, кнопку apollo-peek и LaunchAgent.
+# Ставит релизный ApolloShell (дальше он обновляется сам), раскладывает конфиг, кнопку apollo-peek и LaunchAgent-ы.
 set -euo pipefail
 
 BASEDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,6 +9,7 @@ SUPPORT="${HOME:?}/Library/Application Support/ApolloShell"
 AGENTS="${HOME:?}/Library/LaunchAgents"
 LABEL="local.dots.apolloshell"
 PEEK_LABEL="local.dots.apollo-peek"
+AWAKE_LABEL="local.dots.apollo-display-awake"
 USER_ID="$(id -u)"
 DOMAIN="gui/$USER_ID"
 
@@ -148,15 +149,20 @@ fi
 
 # Копируем, а не линкуем: ApolloShell переписывает файлы через rename. Читает он их только при старте.
 settings="$SUPPORT/settings.json"
+# Кнопку Wi-Fi и Bluetooth добавляем один раз: если пользователь её убрал, не возвращаем.
+RADIO_STAMP="$SUPPORT/.dots-radio-added"
 if [[ "$FORCE_CONFIG" == 1 ]]; then shutdown_all; fi
 for f in weather.json settings.json; do
     if [[ "$FORCE_CONFIG" == 1 || ! -f "$SUPPORT/$f" ]]; then
+        if [[ "$f" == settings.json ]]; then rm -f "$RADIO_STAMP"; fi
         cp "$CONFIG_DIR/$f" "$SUPPORT/$f"
     fi
 done
 
 merge=(python3 -I "$BASEDIR/scripts/apolloshell-settings.py" "$settings")
 if [[ "$was_patched" == 1 ]]; then merge+=(--enable-updates); fi
+if [[ -d /Applications/RadioPanel.app ]]; then radio=add; else radio=remove; fi
+merge+=(--radio "$radio" --radio-stamp "$RADIO_STAMP")
 rc=0
 "${merge[@]}" --check || rc=$?
 if [[ "$rc" == 0 ]]; then
@@ -165,6 +171,7 @@ if [[ "$rc" == 0 ]]; then
 elif [[ "$rc" != 3 ]]; then
     echo "apolloshell-install: settings.json не изменён, кнопки в баре не будет" >&2
 fi
+if [[ "$radio" == remove && ( "$rc" == 0 || "$rc" == 3 ) ]]; then rm -f "$RADIO_STAMP"; fi
 rm -f "${PATCHED_STAMP:?}"
 
 plist() {
@@ -191,6 +198,13 @@ load_agent() {
 
 load_agent "$PEEK_LABEL" "$(plist "$PEEK_LABEL" '    <key>RunAtLoad</key><false/>' \
     /bin/bash "$BASEDIR/scripts/apollo-peek" 60)"
+
+# Перезапускаем всегда: иначе в памяти останется прежняя версия скрипта.
+bootout "$AWAKE_LABEL"
+load_agent "$AWAKE_LABEL" "$(plist "$AWAKE_LABEL" \
+    '    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>' \
+    /bin/bash "$BASEDIR/scripts/apollo-display-awake")"
 
 launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || stop_apolloshell
 load_agent "$LABEL" "$(plist "$LABEL" \
